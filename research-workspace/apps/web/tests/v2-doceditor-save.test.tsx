@@ -213,6 +213,14 @@ describe("Workspace autosave (issue 7a)", () => {
     expect(screen.getByText("Changed elsewhere. Reload the page to see the latest version.")).toBeInTheDocument();
   });
 
+  it("tells the editor to serialize long-form SFDT, the form the backend validates", async () => {
+    /* Regression: with the editor's default optimizeSfdt:true, serialize() emits the optimized form
+       (sec/b/i/tlp), which validate_sfdt refused with 422 on every save. Long form (sections) is
+       what the backend validates and what tiptapToSfdt/INITIAL_SFDT already write. */
+    await renderEditor();
+    expect(captured.props?.documentEditorSettings).toEqual({ optimizeSfdt: false });
+  });
+
   it("shows a Retry button after a persistent failure, and Retry saves", async () => {
     apiMock.saveImpl = async () => { throw new ApiErrorStub(502, null, "upstream unavailable"); };
     await renderEditor();

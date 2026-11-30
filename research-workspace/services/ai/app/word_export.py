@@ -223,16 +223,29 @@ def add_rich_document(doc: Document, data: dict[str, Any]) -> None:
 
 def validate_sfdt(body: str) -> None:
     """The Syncfusion Document Editor's own format (SFDT): a JSON object with a list of sections. Only its shape is
-    checked; the editor produces it, and the text is read back with sfdt_paragraphs."""
+    checked; the editor produces it, and the text is read back with sfdt_paragraphs. The editor's serialize() emits
+    the optimized form by default (documentEditorSettings.optimizeSfdt is true unless the app turns it off), so the
+    sections live under "sections" (long form) or "sec" (optimized form) — both are the same document."""
     data = json.loads(body)
-    if not isinstance(data, dict) or not isinstance(data.get("sections"), list):
+    if not isinstance(data, dict) or not isinstance(data.get("sections", data.get("sec")), list):
         raise ValueError("the document must be an editor document")
     if len(json.dumps(data)) > 2_000_000:
         raise ValueError("the document is too large")
 
 
+def _sfdt_key(node: Any, long_key: str, short_key: str) -> Any:
+    """One value of an SFDT document, under its long-form key ("sections") or its optimized-form key ("sec").
+    The editor's serialize() emits the optimized form by default; the codebase writes the long form."""
+    if isinstance(node, dict):
+        if long_key in node:
+            return node[long_key]
+        return node.get(short_key)
+    return None
+
+
 def sfdt_paragraphs(body: str) -> list[str]:
-    """The text of each paragraph of an SFDT document, in order (tables give one line per row)."""
+    """The text of each paragraph of an SFDT document, in order (tables give one line per row). Reads the long
+    form (sections/blocks/inlines/text) and the optimized form (sec/b/i/tlp) the editor serializes by default."""
     try:
         data = json.loads(body or "null")
     except ValueError:
@@ -241,26 +254,28 @@ def sfdt_paragraphs(body: str) -> list[str]:
 
     def text_of(node: Any) -> str:
         if isinstance(node, dict):
-            if isinstance(node.get("text"), str):
-                return node["text"]
-            return "".join(text_of(child) for child in node.get("inlines") or [])
+            text = node.get("text", node.get("tlp"))
+            if isinstance(text, str):
+                return text
+            return "".join(text_of(child) for child in _sfdt_key(node, "inlines", "i") or [])
         return ""
 
     def walk(blocks: Any) -> None:
         for block in blocks or []:
             if not isinstance(block, dict):
                 continue
-            if block.get("rows") is not None:
-                for row in block.get("rows") or []:
+            rows = _sfdt_key(block, "rows", "r")
+            if rows is not None:
+                for row in rows or []:
                     out.append(" | ".join(
-                        " ".join(text_of(b) for b in (cell.get("blocks") or [])).strip()
-                        for cell in (row.get("cells") or []) if isinstance(cell, dict)))
+                        " ".join(text_of(b) for b in (_sfdt_key(cell, "blocks", "b") or [])).strip()
+                        for cell in (_sfdt_key(row, "cells", "c") or []) if isinstance(cell, dict)))
             else:
                 out.append(text_of(block))
 
-    for section in (data or {}).get("sections") or []:
+    for section in _sfdt_key(data or {}, "sections", "sec") or []:
         if isinstance(section, dict):
-            walk(section.get("blocks"))
+            walk(_sfdt_key(section, "blocks", "b"))
     return out
 
 

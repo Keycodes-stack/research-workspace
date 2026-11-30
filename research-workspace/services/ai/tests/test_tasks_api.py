@@ -530,9 +530,11 @@ def test_uploads_mode_never_searches_even_without_an_answer_or_when_asked_online
 
 def test_task_evidence_progress_returns_live_steps(api):
     """Home polls this while a run is active: the latest step strings a run wrote into _PROGRESS, same shape as
-    the /threads progress endpoint. Empty before any step, 404 for a user who cannot see the task."""
+    the /threads progress endpoint, plus the paper counts (null until the run knows any). Empty before any step,
+    404 for a user who cannot see the task."""
     p, s1, s2, t, th = setup(api)
-    assert api.get(f"/tasks/{t}/evidence/progress", headers=hdr()).json() == {"steps": []}
+    assert api.get(f"/tasks/{t}/evidence/progress", headers=hdr()).json() == {
+        "steps": [], "papers_done": None, "papers_total": None}
     assert api.get(f"/tasks/{t}/evidence/progress", headers=hdr(USER_B)).status_code == 404
 
     from app.routes_tasks import progress
@@ -540,4 +542,126 @@ def test_task_evidence_progress_returns_live_steps(api):
     progress(t, "Reading the project and the work package...", reset=True)
     progress(t, "Two models are reading 10 papers...")
     assert api.get(f"/tasks/{t}/evidence/progress", headers=hdr()).json() == {
-        "steps": ["Reading the project and the work package...", "Two models are reading 10 papers..."]}
+        "steps": ["Reading the project and the work package...", "Two models are reading 10 papers..."],
+        "papers_done": None, "papers_total": None}
+
+
+def test_task_evidence_progress_reports_paper_counts(api):
+    """The counts Home's percent comes from: done/total while papers are being stored (open discovery), total
+    only while the models read (no per-paper done exists then), and nulls before retrieval knows anything. A
+    step written without counts keeps the last counts; reset clears them."""
+    p, s1, s2, t, th = setup(api)
+
+    from app.routes_tasks import progress
+
+    def payload():
+        return api.get(f"/tasks/{t}/evidence/progress", headers=hdr()).json()
+
+    # nothing known yet: no counts, so Home shows no percent
+    assert payload() == {"steps": [], "papers_done": None, "papers_total": None}
+
+    # retrieval picked 10 new papers; storing them one by one is a real done/total
+    progress(t, "Found 42 papers. Downloading and reading the top 10 new ones...", reset=True,
+             counts={"papers_done": 0, "papers_total": 10})
+    assert payload()["papers_done"] == 0 and payload()["papers_total"] == 10
+    progress(t, "Stored 4 of 10: A paper title (full text, 12 passages)",
+             counts={"papers_done": 4, "papers_total": 10})
+    assert payload() == {
+        "steps": ["Found 42 papers. Downloading and reading the top 10 new ones...",
+                  "Stored 4 of 10: A paper title (full text, 12 passages)"],
+        "papers_done": 4, "papers_total": 10}
+
+    # the models read 9 papers in one call: total known, done not measurable — no percent from this
+    progress(t, "Two models are reading 9 papers...", counts={"papers_done": None, "papers_total": 9})
+    assert payload()["papers_done"] is None and payload()["papers_total"] == 9
+
+    # a step without counts keeps the last counts in place
+    progress(t, "Saving the evidence...")
+    assert payload()["papers_done"] is None and payload()["papers_total"] == 9
+
+    # a fresh run starts with no counts again
+    progress(t, "Reading the project and the work package...", reset=True)
+    assert payload() == {"steps": ["Reading the project and the work package..."],
+                         "papers_done": None, "papers_total": None}
+
+
+# ---- delete work package -----------------------------------------------------
+
+def _mk_work_package(api, user=USER_A):
+    """A work package as the wizard creates it: task + work package row + starting document."""
+    p = mk_project(api, user)
+    r = api.post(f"/projects/{p}/work-packages", headers=hdr(user), json={"title": "t"})
+    assert r.status_code == 201, r.text
+    return p, r.json()["id"]
+
+
+def _add_member(api, p, user, role):
+    r = api.post(f"/projects/{p}/members", headers=hdr(USER_A), json={"user_id": user, "role": role})
+    assert r.status_code == 201, r.text
+
+
+def _row_counts(db_url, p, t):
+    """How many rows the task, its work package row and its children still have (0 once deleted,
+    except the work package planning row, which the delete deliberately keeps)."""
+    async def count(pool):
+        out = {}
+        for name, sql, arg in [
+            ("tasks", "SELECT count(*) FROM tasks WHERE id=$1", t),
+            ("work_packages", "SELECT count(*) FROM work_packages WHERE project_id=$1", p),
+            ("documents", "SELECT count(*) FROM work_package_documents WHERE task_id=$1", t),
+            ("comments", "SELECT count(*) FROM work_package_comments WHERE task_id=$1", t),
+            ("threads", "SELECT count(*) FROM threads WHERE task_id=$1", t),
+            ("evidence_runs", "SELECT count(*) FROM evidence_runs WHERE task_id=$1", t),
+            ("evidence_items", "SELECT count(*) FROM evidence_items WHERE task_id=$1", t),
+        ]:
+            out[name] = await pool.fetchval(sql, UUID(arg))
+        return out
+    return db_exec(db_url, count)
+
+
+def test_delete_task_removes_task_and_children_keeps_work_package_row(api, db_url):
+    p, t = _mk_work_package(api)
+    # children on the task: a comment and a thread through the API, an evidence run/item
+    # seeded straight into the tables (a real run needs research; the cascade is the schema's job)
+    assert api.post(f"/tasks/{t}/comments", headers=hdr(), json={"body": "note"}).status_code == 201
+    assert api.post(f"/tasks/{t}/threads", headers=hdr(), json={}).status_code == 201
+
+    async def seed_evidence(pool):
+        run = await pool.fetchval(
+            "INSERT INTO evidence_runs (task_id, project_id, status) VALUES ($1, $2, 'complete') RETURNING id",
+            UUID(t), UUID(p))
+        await pool.execute(
+            "INSERT INTO evidence_items (run_id, task_id, project_id, seq, claim_text, status)"
+            " VALUES ($1, $2, $3, 1, 'claim', 'verified')", run, UUID(t), UUID(p))
+    db_exec(db_url, seed_evidence)
+
+    assert _row_counts(db_url, p, t) == {"tasks": 1, "work_packages": 1, "documents": 1, "comments": 1,
+                                         "threads": 1, "evidence_runs": 1, "evidence_items": 1}
+
+    r = api.delete(f"/tasks/{t}", headers=hdr())
+    assert r.status_code == 204, r.text
+    assert api.get(f"/tasks/{t}", headers=hdr()).status_code == 404
+    assert api.get(f"/projects/{p}/tasks", headers=hdr()).json()["tasks"] == []
+    assert _row_counts(db_url, p, t) == {"tasks": 0, "work_packages": 1, "documents": 0, "comments": 0,
+                                         "threads": 0, "evidence_runs": 0, "evidence_items": 0}
+    # deleting again is a 404: the task is already gone
+    assert api.delete(f"/tasks/{t}", headers=hdr()).status_code == 404
+
+
+def test_delete_task_roles(api):
+    # a viewer may read the package but not delete it; a researcher may
+    p, t = _mk_work_package(api)
+    _add_member(api, p, USER_B, "viewer")
+    assert api.delete(f"/tasks/{t}", headers=hdr(USER_B)).status_code == 403
+    assert api.get(f"/tasks/{t}", headers=hdr(USER_B)).status_code == 200   # still there
+
+    p2, t2 = _mk_work_package(api)
+    _add_member(api, p2, USER_B, "researcher")
+    assert api.delete(f"/tasks/{t2}", headers=hdr(USER_B)).status_code == 204
+
+
+def test_delete_task_auth(api):
+    p, t = _mk_work_package(api)
+    assert api.delete(f"/tasks/{t}").status_code == 401
+    assert api.delete(f"/tasks/{t}", headers=hdr(USER_B)).status_code == 404   # not a member: never confirms it exists
+    assert api.delete(f"/tasks/{t}", headers=hdr()).status_code == 204

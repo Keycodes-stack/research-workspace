@@ -26,7 +26,7 @@ from .orchestration.prompts import fit_to_budget
 from .orchestration.schema import ContextChunk
 from .routes_tasks import MAX_PASSAGES_PER_SOURCE, _cross_check_note, progress, reading_order, search_and_store
 from .verification.verifier import VerifyConfig
-from .word_export import validate_rich_document
+from .word_export import validate_rich_document, validate_sfdt
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["evidence"])
@@ -158,6 +158,30 @@ async def _run_guarded(task_id: UUID, requested_by: UUID | None) -> None:
                                                   "Press Retry to start it again.")
 
 
+# Stage auto-advance (PROVISIONAL — needs the manager to confirm it): when an evidence run completes, the work
+# package moves one stage forward. "Decided" is never reached this way — a decision is not a research outcome —
+# so "Business Case" and "Decided" have no entry here and stay put, as does any unknown stage value. To change
+# the rule, edit this one mapping only.
+STAGE_AUTO_ADVANCE = {"Discovery": "Validation", "Validation": "Business Case"}
+
+
+async def _advance_stage(pool, task_id: UUID) -> None:
+    """Move the work package one stage forward per STAGE_AUTO_ADVANCE. A stage with no entry in the mapping
+    ("Business Case", "Decided", or anything unknown) is left unchanged."""
+    row = await pool.fetchrow(
+        """SELECT w.stage FROM tasks t LEFT JOIN work_packages w ON w.id = t.work_package_id WHERE t.id=$1""",
+        task_id)
+    if row is None:
+        return
+    nxt = STAGE_AUTO_ADVANCE.get(row["stage"])
+    if nxt is None:
+        return
+    await pool.execute(
+        """UPDATE work_packages SET stage=$2 WHERE id=(SELECT work_package_id FROM tasks WHERE id=$1)
+           AND stage=$3""",
+        task_id, nxt, row["stage"])
+
+
 async def _finish(pool, task_id: UUID, status: str, *, statement: str | None = None, papers_read: int = 0,
                   models: dict | None = None, error: str | None = None) -> None:
     await pool.execute(
@@ -165,6 +189,8 @@ async def _finish(pool, task_id: UUID, status: str, *, statement: str | None = N
                   finished_at=now()
            WHERE task_id=$1""",
         task_id, status, statement, papers_read, json.dumps(models or {}), error)
+    if status == "complete":
+        await _advance_stage(pool, task_id)
 
 
 # ---- the research itself --------------------------------------------------------------------------------------
@@ -237,7 +263,10 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
 
     # 3. Both models read the passages; model A also judges the two answers (as in /ask).
     await check_budget(pool, project_id)
-    progress(task_id, f"Two models are reading {papers_read} papers...")
+    # The total is known now (the papers in context), but no per-paper done exists: the models read them all in
+    # one call, so papers_done stays null and Home shows no percent here rather than a faked one.
+    progress(task_id, f"Two models are reading {papers_read} papers...",
+             counts={"papers_done": None, "papers_total": papers_read})
     meter = Meter(get_llms())
     a, b = meter.llms
     vcfg = VerifyConfig(cfg.fuzzy_threshold, cfg.min_quote_tokens, cfg.min_support, cfg.strict_numbers)
@@ -373,19 +402,29 @@ def _source_key(item: dict[str, Any]) -> str:
     return str(item.get("source_id") or item.get("source_title"))
 
 
+def _findings_lines(items: list[dict[str, Any]]) -> list[str]:
+    """One line per finding: the claim with the [n] number of its source (numbered in order of first appearance),
+    plus " (one model only)" when the claim was not confirmed by both models. The tiptap and SFDT paths share
+    this, so the two formats can never disagree about a finding's text. Lines are capped at 600 characters, the
+    same cap the tiptap path applies."""
+    if not items:
+        return ["No findings yet."]
+    numbers: dict[str, int] = {}
+    for it in items:
+        numbers.setdefault(_source_key(it), len(numbers) + 1)
+    lines = []
+    for it in items:
+        note = "" if it.get("confirmed") else " (one model only)"
+        lines.append(f"{it['claim_text']} [{numbers[_source_key(it)]}]{note}"[:600])
+    return lines
+
+
 def findings_block(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The Findings section: each claim with the [n] number of its source (numbered in order of first appearance)."""
     heading = _text_block("heading", FINDINGS_HEADING, level=2)
     if not items:
         return [heading, _text_block("paragraph", "No findings yet.")]
-    numbers: dict[str, int] = {}
-    for it in items:
-        numbers.setdefault(_source_key(it), len(numbers) + 1)
-    entries = []
-    for it in items:
-        note = "" if it.get("confirmed") else " (one model only)"
-        text = f"{it['claim_text']} [{numbers[_source_key(it)]}]{note}"
-        entries.append({"type": "listItem", "content": [_text_block("paragraph", text)]})
+    entries = [{"type": "listItem", "content": [_text_block("paragraph", text)]} for text in _findings_lines(items)]
     return [heading, {"type": "bulletList", "content": entries}]
 
 
@@ -418,6 +457,75 @@ def sync_sections(content: list[dict[str, Any]], findings: list[dict[str, Any]],
     return out[:pos] + findings + out[pos:] + references
 
 
+# ---- Findings in SFDT documents (saved from the editor) -------------------------------------------------------
+
+def _sfdt_text(block: Any) -> str:
+    """The text of one SFDT block: its inlines joined (comment markers carry no text and add nothing)."""
+    if not isinstance(block, dict):
+        return ""
+    return "".join(i.get("text", "") for i in block.get("inlines") or [] if isinstance(i, dict))
+
+
+def _sfdt_heading_level(block: Any) -> int | None:
+    """The heading level of an SFDT block from its style ("Heading 1" -> 1, "Title" -> 0), else None. A block
+    without a paragraph style is not a heading, so it never ends a section."""
+    if not isinstance(block, dict):
+        return None
+    fmt = block.get("paragraphFormat")
+    style = fmt.get("styleName") if isinstance(fmt, dict) else None
+    if style == "Title":
+        return 0
+    if isinstance(style, str) and style.startswith("Heading "):
+        try:
+            level = int(style[len("Heading "):])
+        except ValueError:
+            return None
+        return level if level in (1, 2, 3) else None
+    return None
+
+
+def _sfdt_paragraph(text: str, bullet: bool = False) -> dict[str, Any]:
+    """One SFDT paragraph block, in the shape tiptapToSfdt writes: a Normal paragraph, bullets with a "• " prefix."""
+    return {"paragraphFormat": {"styleName": "Normal"},
+            "inlines": [{"text": ("• " + text) if bullet else text}]}
+
+
+def sync_sfdt_findings(body: str, items: list[dict[str, Any]]) -> str | None:
+    """Replace the Findings section of an SFDT document with the fresh findings, in place. Returns the re-serialized
+    document, or None when the document must be left untouched: unparseable JSON, no sections, a section whose
+    blocks are not a list, no Findings heading, or any other shape this cannot safely handle. Never raises, so a
+    failed refresh cannot fail the evidence run. Only the Findings section changes — the heading stays, everything
+    before it and from the next heading of the same or higher level on stays, and the rest of the document (page
+    setup, styles, comments, other sections) is kept as parsed. The references section is NOT written into SFDT
+    documents (see _add_references)."""
+    try:
+        doc = json.loads(body or "null")
+        if not isinstance(doc, dict) or not isinstance(doc.get("sections"), list) or not doc["sections"]:
+            return None
+        lines = _findings_lines(items)
+        for section in doc["sections"]:
+            if not isinstance(section, dict) or not isinstance(section.get("blocks"), list):
+                return None
+            blocks = section["blocks"]
+            start = next((k for k, b in enumerate(blocks)
+                          if _sfdt_heading_level(b) is not None and _sfdt_text(b).strip() == FINDINGS_HEADING), None)
+            if start is None:
+                continue
+            level = _sfdt_heading_level(blocks[start])
+            end = len(blocks)
+            for j in range(start + 1, len(blocks)):
+                other = _sfdt_heading_level(blocks[j])
+                if other is not None and other <= level:
+                    end = j
+                    break
+            fresh = [_sfdt_paragraph(line, bullet=bool(items)) for line in lines]
+            section["blocks"] = blocks[:start + 1] + fresh + blocks[end:]
+            return json.dumps(doc)
+        return None
+    except (ValueError, AttributeError, TypeError, KeyError):
+        return None
+
+
 def references_block(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A heading and one numbered entry per source the evidence cites."""
     seen: dict[str, dict[str, Any]] = {}
@@ -444,26 +552,41 @@ def references_block(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 async def _add_references(pool, task_id: UUID, items: list[dict[str, Any]]) -> None:
-    """Put the references at the end of the work package document, replacing an earlier list. Only for documents the
-    editor stores as rich text; a document saved in the editor's own format gets an 'Insert references' action instead."""
+    """Put the references at the end of the work package document, replacing an earlier list. For tiptap documents
+    the Findings section is refreshed too. For SFDT documents (saved from the editor) only the Findings section is
+    refreshed — the references section is not written into SFDT, so references_added here means the run updated
+    the document (its Findings); the references themselves stay on the Evidence page and under 'Insert references'.
+    A document in any other format, or an SFDT document whose shape cannot be handled safely (sync_sfdt_findings
+    returns None), is left untouched, and a failed refresh never fails the evidence run."""
     block = references_block(items)
     for _ in range(2):                                   # one retry if someone saved in between
         row = await pool.fetchrow("SELECT body, format, version FROM work_package_documents WHERE task_id=$1", task_id)
-        if row is None or row["format"] != "tiptap":
+        if row is None or row["format"] not in ("tiptap", "sfdt"):
             await pool.execute("UPDATE evidence_runs SET references_added=false WHERE task_id=$1", task_id)
             return
-        try:
-            doc = json.loads(row["body"] or "null")
-            content = doc.get("content") or []
-        except (ValueError, AttributeError):
-            await pool.execute("UPDATE evidence_runs SET references_added=false WHERE task_id=$1", task_id)
-            return
-        new_body = json.dumps({"type": "doc", "content": sync_sections(content, findings_block(items), block)})
-        try:
-            validate_rich_document(new_body)
-        except ValueError:
-            await pool.execute("UPDATE evidence_runs SET references_added=false WHERE task_id=$1", task_id)
-            return
+        if row["format"] == "sfdt":
+            new_body = sync_sfdt_findings(row["body"], items)
+            if new_body is None:
+                await pool.execute("UPDATE evidence_runs SET references_added=false WHERE task_id=$1", task_id)
+                return
+            try:
+                validate_sfdt(new_body)
+            except ValueError:
+                await pool.execute("UPDATE evidence_runs SET references_added=false WHERE task_id=$1", task_id)
+                return
+        else:
+            try:
+                doc = json.loads(row["body"] or "null")
+                content = doc.get("content") or []
+            except (ValueError, AttributeError):
+                await pool.execute("UPDATE evidence_runs SET references_added=false WHERE task_id=$1", task_id)
+                return
+            new_body = json.dumps({"type": "doc", "content": sync_sections(content, findings_block(items), block)})
+            try:
+                validate_rich_document(new_body)
+            except ValueError:
+                await pool.execute("UPDATE evidence_runs SET references_added=false WHERE task_id=$1", task_id)
+                return
         status = await pool.execute(
             """UPDATE work_package_documents SET body=$2, version=version+1, updated_at=now()
                WHERE task_id=$1 AND version=$3""", task_id, new_body, row["version"])

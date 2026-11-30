@@ -156,6 +156,11 @@ async def build_session_sources(
                     await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", sid)
                     return SourceResult(sid, p.doi, p.title, "failed", 0,
                                         note + f"abstract failed ({e.__class__.__name__}: {e})")
+                if note:
+                    # Record the fallback (with the download failure reason) in the
+                    # logs: the stored row only carries fulltext='abstract_only',
+                    # which cannot tell "no PDF offered" from "PDF download failed".
+                    log.warning("pdf fallback to abstract for doi=%s: %s", p.doi, note.rstrip("; "))
                 emit("ingested", {"doi": p.doi, "fulltext": "abstract_only", "chunks": n})
                 return SourceResult(sid, p.doi, p.title, "abstract_only", n, note + "abstract fallback")
 

@@ -10,7 +10,7 @@ vi.mock("@/lib/api", () => ({
   },
   ApiError: class extends Error { status = 0; },
 }));
-vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(),  usePathname: () => "/organization" }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(),  usePathname: () => "/organization", useRouter: () => ({ push: vi.fn() }) }));
 const useProjectsMock = vi.hoisted(() => vi.fn());
 vi.mock("@/components/v2/V2Frame", () => ({
   useProjects: (...args: unknown[]) => useProjectsMock(...(args as [])),

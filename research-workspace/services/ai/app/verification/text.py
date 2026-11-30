@@ -139,6 +139,10 @@ _ANTONYMS = (("increas", "decreas"), ("increas", "reduc"), ("rise", "fall"), ("r
              ("exceed", "below"), ("gain", "loss"), ("increas", "declin"), ("up", "down"))
 _QUANT = frozenset({"all", "every", "always", "never", "only", "completely", "entirely", "universally",
                     "guaranteed", "any", "each", "whole"})
+# Causal verbs: a claim that upgrades "improved"/"associated" to "caused" is asserting more than the source.
+_CAUSAL = re.compile(
+    r"\bcaus\w*\b|\bled to\b|\bleads to\b|\bresult(?:ed|ing) in\b|\bproduc(?:e|es|ed|ing)\b|"
+    r"\btrigger\w*\b|\binduc(?:e|es|ed|ing)\b|\bbrought about\b|\bgave rise to\b", re.I)
 _UNIT_STOP = frozenset("of and to at in for with the a an was were is are or than by on from that as versus vs per "
                        "after before during within over under between among into onto upon about around approximately "
                        "mean median total".split())
@@ -211,9 +215,134 @@ def number_neighbours(text: str, span: int = 3) -> dict[str, set[str]]:
     return out
 
 
-def semantic_problem(claim: str, quote: str, context: str, chunk_text: str) -> str | None:
+# Contrastive conjunctions divide one sentence into two findings (see number_attachments).
+_CLAUSE_SPLIT = frozenset({"but", "however", "whereas", "although", "though"})
+
+
+def _attachment(toks: list[str], i: int) -> tuple[str, str] | None:
+    """Unit ("%", "c", "mg") or following word ("patients", "weeks") for the number at toks[i]."""
+    if i + 1 >= len(toks) or not toks[i + 1].isalpha():
+        return None
+    nxt = toks[i + 1]
+    if nxt in ("pct", "percent", "percentage"):
+        return ("unit", "%")
+    u = _unit(nxt)
+    if u:
+        return ("unit", u)
+    if nxt in _UNIT_STOP:
+        return None
+    return ("word", _stem(nxt))
+
+
+def _number_tokens(text: str) -> list[str]:
+    t = re.sub(r"(\d)\s*%", r"\1 pct", _digitize(text))
+    t = re.sub(r"(?<=\d)-(?=[a-zµμ])", " ", t)
+    return _WORDTOK.findall(t)
+
+
+def number_attachments(text: str, span: int = 3) -> dict[tuple[str, tuple[str, str] | None], set[str]]:
+    """(number, attachment) -> content-word stems within `span` tokens of each occurrence.
+    The attachment keeps the same number used two ways apart ("80%" vs "80 °C"); spelled-out
+    numbers are digitised and "%" reads as a unit. The attachment word itself ("weeks" in
+    "12 weeks") is not a neighbour: it would otherwise match any other number of weeks.
+    Windows never cross a sentence or a contrastive conjunction ("retained ... at 60 °C but
+    lost ... at 80 °C"): a word belongs to the clause its number is in, not to the number
+    across the "but" or in the next sentence."""
+    out: dict[tuple[str, tuple[str, str] | None], set[str]] = {}
+    for sent in sentences(text):
+        toks = _number_tokens(sent)
+        start = 0
+        for i, tok in enumerate([*toks, ""]):
+            if tok in _CLAUSE_SPLIT or i == len(toks):
+                _attachments_in(toks[start:i], span, out)
+                start = i + 1
+    return out
+
+
+# Glue words between a number and its label ("14% of the treated group", "80% of its activity"):
+# they carry no meaning and must not push the label out of the number's window.
+_GLUE = frozenset({"pct", "of", "the", "a", "an", "its", "in", "at", "to"})
+
+
+def _window(toks: list[str], i: int, span: int) -> list[int]:
+    """Indices up to `span` non-glue tokens either side of i, stopping before the next number:
+    a word past another number belongs to that number, not this one ("tolerated" past 25 °C
+    is not about 4 °C)."""
+    idx = []
+    for step in (-1, 1):
+        count, j = 0, i + step
+        while 0 <= j < len(toks) and count < span:
+            if toks[j][0].isdigit():
+                break
+            if toks[j] not in _GLUE:
+                count += 1
+                idx.append(j)
+            j += step
+    return idx
+
+
+def _attachments_in(toks: list[str], span: int,
+                    out: dict[tuple[str, tuple[str, str] | None], set[str]]) -> None:
+    for i, tok in enumerate(toks):
+        if not tok[0].isdigit():
+            continue
+        att = _attachment(toks, i)
+        win = " ".join(toks[j] for j in _window(toks, i, span)
+                       if toks[j].isalpha() and not (att is not None and j == i + 1))
+        out.setdefault((canon_num(tok), att), set()).update(stems(win))
+
+
+def _merge_maps(dst: dict, src: dict) -> None:
+    for k, v in src.items():
+        dst.setdefault(k, set()).update(v)
+
+
+def association_problem(claim: str, quote: str, context: str,
+                         chunk_text: str | list[str]) -> str | None:
+    """A number reattached to the wrong group or condition: a word sitting next to a number in the
+    claim sits next to a DIFFERENT number with the same unit, or the same number with a different
+    unit, in the cited chunks, and never next to this number+unit in the quoted evidence. Catches
+    swapped group percentages ("6% treated" when the source says 6% placebo), a duration moved to
+    the wrong temperature ("30 minutes at 80 °C" when the source says 30 minutes at 60 °C), and a
+    verb moved to the temperature where the source says the opposite ("retained at 80 °C" when the
+    source says "retained 80%" but "lost all activity at 80 °C"). A word the source attaches to the
+    same number+unit, or to no number at all (paraphrase), is never flagged. Only measurements
+    (unit attachments: %, °C, mg, ...) are checked: a following word ("240 patients") is a label
+    the unit checks already police, and a bare designator ("6061-T6") is not a quantity at all.
+    Quote, context and each chunk are mapped separately, so a window never crosses from one
+    passage into the next."""
+    claim_map = number_attachments(claim)
+    ev_map: dict = {}
+    for part in (quote, context):
+        _merge_maps(ev_map, number_attachments(part))
+    src_map: dict = {}
+    texts = [chunk_text] if isinstance(chunk_text, str) else chunk_text
+    for t in texts:
+        _merge_maps(src_map, number_attachments(t))
+    for (n, att), words in sorted(claim_map.items()):
+        if att is None or att[0] != "unit":
+            continue
+        quoted = ev_map.get((n, att), set())
+        for w in sorted(words):
+            if w in quoted:
+                continue
+            for (m, att2), swords in src_map.items():
+                if (m, att2) == (n, att) or w not in swords:
+                    continue
+                if att2 is None or att2[0] != "unit":
+                    continue
+                if m == n or att2 == att:
+                    return f"number_association:{n} {w}"
+    return None
+
+
+def semantic_problem(claim: str, quote: str, context: str, chunk_text: str | list[str]) -> str | None:
     """Cheap, deterministic checks for the ways a TRUE quote is most often turned into a false claim.
-    Returns a purge reason or None. Intentionally conservative: when in doubt, purge."""
+    Returns a purge reason or None. Intentionally conservative: when in doubt, purge.
+    `chunk_text` is one cited chunk's text or the list of them; the association check maps each
+    chunk separately so a window never crosses from one chunk into the next."""
+    texts = [chunk_text] if isinstance(chunk_text, str) else chunk_text
+    joined = " ".join(texts)
     ev = f"{quote} {context}"
     # 1. negation: a claim that negates something the source does not, or drops the source's negation
     if (_NEG.search(claim) and not _NEG.search(ev)) or (_HARD_NEG.search(quote) and not _NEG.search(claim)):
@@ -228,14 +357,14 @@ def semantic_problem(claim: str, quote: str, context: str, chunk_text: str) -> s
             if claim_a and not ev_a and ev_b:
                 return "direction_mismatch"
     # 3. units: every number the claim attaches a unit to must carry that unit in the source
-    src = number_units(chunk_text)
+    src = number_units(joined)
     for n, u in sorted(number_units(claim)):
         if (n, u) not in src:
             return f"unit_mismatch:{n} {u}"
     # 3b. counts and labels ("240 children", "1 daughter"): where the source has the same number, the claim's word must
     # appear near it there. Catches "240 children" when the source says "240 adults"; "a 2023 review" passes "a review
     # (2023)". A number the source lacks is rejected elsewhere (strict_numbers).
-    near = number_neighbours(chunk_text)
+    near = number_neighbours(joined)
     for n, w in sorted(number_words(claim)):
         if n in near and w not in near[n]:
             return f"unit_mismatch:{n} {w}"
@@ -243,4 +372,11 @@ def semantic_problem(claim: str, quote: str, context: str, chunk_text: str) -> s
     q = {t for t in tokens(claim.lower()) if t in _QUANT} - set(tokens(ev.lower()))
     if q:
         return f"unsupported_quantifier:{sorted(q)[0]}"
+    # 5. number association: a word next to a number in the claim that the source attaches elsewhere
+    problem = association_problem(claim, quote, context, texts)
+    if problem:
+        return problem
+    # 6. causal upgrade: "caused" needs a causal verb in the source, not just improvement/association
+    if _CAUSAL.search(claim) and not _CAUSAL.search(ev):
+        return "causal_upgrade"
     return None

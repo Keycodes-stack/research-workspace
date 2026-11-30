@@ -11,7 +11,7 @@ const members = [
 ];
 vi.mock("@/lib/api", () => ({
   api: {
-    roles: vi.fn(async () => ({ roles, your_role: "owner" })),
+    roles: vi.fn(async () => ({ roles, your_role: "owner", role_restrictions: true })),
     members: vi.fn(async () => ({ you: "owner", members, permissions: [] })),
     setRole: vi.fn(async () => ({})),
     updateRole: vi.fn(async () => ({})),

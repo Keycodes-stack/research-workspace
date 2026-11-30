@@ -17,9 +17,9 @@ def switch(monkeypatch):
     get_settings.cache_clear()
 
 
-def test_the_app_ships_with_role_restrictions_off(switch):
+def test_the_app_ships_with_role_restrictions_on(switch):
     switch(None)
-    assert Settings().role_restrictions is False
+    assert Settings().role_restrictions is True
 
 
 def test_while_off_nobody_is_blocked_by_role(switch):

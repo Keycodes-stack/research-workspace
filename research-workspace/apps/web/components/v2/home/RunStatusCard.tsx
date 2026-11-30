@@ -25,12 +25,15 @@ const fmtStarted = (iso: string) => {
  * ?project= parameter a Run / Run again click lands here with — never from
  * Home's Ask project list, which only holds open-discovery projects while a
  * run's project may be closed-repository. The just-started run (?running=)
- * is highlighted. There is no progress % anywhere: the backend exposes only
- * status (and papers_read at finish), so a running row shows an indeterminate
- * spinner, never a determinate bar. While a run is active the card also polls
- * its live steps (GET /tasks/{id}/evidence/progress) every 4s and shows the
- * latest one under the row — e.g. "Two models are reading 10 papers...".
- * Once a run finishes, polling stops and the complete/failed display stays.
+ * is highlighted. A running row shows an indeterminate spinner, never a
+ * determinate bar. While a run is active the card also polls its live steps
+ * (GET /tasks/{id}/evidence/progress) every 4s and shows the latest one under
+ * the row — e.g. "Two models are reading 10 papers...". The poll also returns
+ * the paper counts the run genuinely knows: while papers are being stored
+ * (open discovery) the row shows a real percent, papers done of papers total;
+ * while the models read, the total is known but no per-paper done exists, so
+ * no percent is shown rather than a faked one. Once a run finishes, polling
+ * stops and the complete/failed display stays.
  * The heading follows the runs, never the arrival: "Research running" while any
  * run is active, "Research complete" once the highlighted run (or every shown
  * run) has finished, "Research failed" for a failed highlight. The "just
@@ -53,11 +56,10 @@ export default function RunStatusCard({
   error: string | null;
   onRetry: (taskId: string) => void;
 }) {
-  // Latest live step per active run, keyed by task id. Polled every 4s while
-  // a run is queued/running; a failed step poll leaves the last shown step in
-  // place (the 4s run poll in Home still reports status). No polling at all
+  // Latest live step and paper counts per active run, keyed by task id. Polled every 4s while
+  // a run is queued/running; a failed step poll leaves the last shown step in place (the 4s run poll in Home still reports status). No polling at all
   // once every run has finished — the complete/failed display stays as-is.
-  const [steps, setSteps] = useState<Record<string, string>>({});
+  const [live, setLive] = useState<Record<string, { step: string; done: number | null; total: number | null }>>({});
   const activeIds = runs
     .filter((r) => r.status === "queued" || r.status === "running")
     .map((r) => r.task_id)
@@ -69,9 +71,12 @@ export default function RunStatusCard({
     const tick = async () => {
       for (const id of ids) {
         try {
-          const s = await api.taskProgress(id);
-          if (alive && s.length > 0) {
-            setSteps((prev) => ({ ...prev, [id]: s[s.length - 1] }));
+          const r = await api.taskProgress(id);
+          if (alive && r.steps.length > 0) {
+            setLive((prev) => ({
+              ...prev,
+              [id]: { step: r.steps[r.steps.length - 1], done: r.papers_done ?? null, total: r.papers_total ?? null },
+            }));
           }
         } catch {
           // ignore: the next tick retries, and the run poll still shows status
@@ -112,6 +117,14 @@ export default function RunStatusCard({
             const chip = CHIP[run.status] ?? CHIP.not_started;
             const active = run.status === "queued" || run.status === "running";
             const highlighted = run.task_id === highlightTaskId;
+            const step = live[run.task_id];
+            // Percent of papers stored, only while the backend knows both counts; null while the models read
+            // (done is null then), before retrieval picks papers, or when the total is 0 — so no faked
+            // percent is ever shown. Formula: Math.round(100 * papers_done / papers_total).
+            const pct =
+              step && step.done !== null && step.total !== null && step.total > 0
+                ? Math.round((step.done / step.total) * 100)
+                : null;
             return (
               <li
                 key={run.task_id}
@@ -136,8 +149,11 @@ export default function RunStatusCard({
                 {!active && run.finished_at && fmtStarted(run.finished_at) && (
                   <p className="mt-1 text-xs text-body">Finished {fmtStarted(run.finished_at)}</p>
                 )}
-                {active && steps[run.task_id] && (
-                  <p role="status" className="mt-1 text-sm text-body">{steps[run.task_id]}</p>
+                {active && step && (
+                  <p role="status" className="mt-1 text-sm text-body">
+                    {step.step}
+                    {pct !== null && <span className="font-semibold text-[#101D37]"> · {pct}%</span>}
+                  </p>
                 )}
                 {run.status === "complete" && (
                   <p className="mt-1 text-sm text-body">

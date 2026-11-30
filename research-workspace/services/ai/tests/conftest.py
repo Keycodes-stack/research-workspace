@@ -4,7 +4,8 @@ import os
 os.environ.setdefault("INTERNAL_TOKEN", "test-internal-token")
 # HashEmbedder similarities are meaningless against the real 0.76 gate; gate tests set it explicitly.
 os.environ.setdefault("SIMILARITY_THRESHOLD", "0.0")
-# The permission tests check the role rules, so the suite runs with them on (the app ships with them off).
+# The permission tests check the role rules, so the suite runs with them on (the app ships with them on too;
+# the env var is set explicitly here so the suite does not depend on the default).
 os.environ.setdefault("ROLE_RESTRICTIONS", "true")
 # The app loads its embedding model at startup, and the tests replace it with the hash embedder anyway. Without this a
 # test run downloads a large model, and a slow download stalls the app's shutdown (the test client waits for it).

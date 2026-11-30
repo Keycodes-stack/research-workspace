@@ -10,8 +10,9 @@ class Settings(BaseSettings):
         extra="ignore",
         protected_namespaces=("settings_",),
     )
-    # Role-based permissions. Off while everyone uses the same access key; switch on once sign-in is per person.
-    role_restrictions: bool = False
+    # Role-based permissions. On by default: a member can only do what their role allows
+    # (see access.py). Set ROLE_RESTRICTIONS=false to switch the checks off again.
+    role_restrictions: bool = True
 
     database_url: str = "postgresql://rw:rw_dev_password@localhost:5432/research_workspace"
     redis_url: str = "redis://localhost:6379/0"

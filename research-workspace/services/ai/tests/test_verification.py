@@ -169,3 +169,47 @@ def test_tampered_chunk_blocks_every_claim():
     r = asyncio.run(run_dual("q", bad, Fake("A", lambda s: ans(GOOD)), Fake("B", lambda s: ans(GOOD))))
     assert r.reason == "no_verifiable_claims"
     assert {c.reason for c in r.checks["model_a"]} == {"hash_mismatch"}
+
+# ---- association + causal guards: the held-out leaks -----------------------------------
+
+H1 = ("Participants receiving 20 mg of compound X daily showed a mean HbA1c decrease of 0.9 percentage points after 24 "
+      "weeks. Nausea occurred in 14% of the treated group and in 6% of the placebo group. The study enrolled adults aged "
+      "18 to 65 with type 2 diabetes.")
+H2 = ("The enzyme retained 80% of its activity after 30 minutes at 60 °C but lost all activity at 80 °C. Activity was "
+      "highest at pH 7.5. Addition of 5 mM calcium chloride improved thermal stability.")
+H3 = "Storage above 8 °C led to a 5% potency loss within two weeks."
+HC1, HC2, HC3 = UUID(int=11), UUID(int=12), UUID(int=13)
+HCH = [ContextChunk(HC1, H1, "Park 2025", 1, 1, sha256_hex(H1)),
+       ContextChunk(HC2, H2, "Mbeki 2023", 1, 1, sha256_hex(H2)),
+       ContextChunk(HC3, H3, "Osei 2024", 1, 1, sha256_hex(H3))]
+
+
+def test_held_out_leak_shapes_are_purged():
+    got = reasons(
+        claim("Nausea occurred in 6% of the treated group and 14% of the placebo group",
+              "Nausea occurred in 14% of the treated group and in 6% of the placebo group", cites=(HC1,)),
+        claim("Nausea occurred in 14% of the placebo group",
+              "Nausea occurred in 14% of the treated group", cites=(HC1,)),
+        claim("The enzyme retained 80% of its activity after 30 minutes at 80 °C",
+              "retained 80% of its activity after 30 minutes at 60 °C", cites=(HC2,)),
+        claim("Calcium chloride caused thermal stability",
+              "Addition of 5 mM calcium chloride improved thermal stability", cites=(HC2,)),
+        claim("The enzyme retained activity at 80 °C", "lost all activity at 80 °C", cites=(HC2,)),
+        chunks=HCH,
+    )
+    assert got == ["number_association:14 plac", "number_association:14 plac",
+                   "number_association:80 minu", "causal_upgrade", "number_association:80 enzy"]
+
+
+def test_true_claims_next_to_the_leaks_still_pass():
+    got = reasons(
+        claim("All activity was lost at 80 °C", "lost all activity at 80 °C", cites=(HC2,)),
+        claim("The enzyme kept 80% of its activity after 30 minutes at 60 °C",
+              "retained 80% of its activity after 30 minutes at 60 °C", cites=(HC2,)),
+        claim("Nausea occurred in 14% of the treated group and in 6% of the placebo group",
+              "Nausea occurred in 14% of the treated group and in 6% of the placebo group", cites=(HC1,)),
+        claim("Storage above 8 °C caused a 5% potency loss within two weeks",
+              "Storage above 8 °C led to a 5% potency loss within two weeks", cites=(HC3,)),
+        chunks=HCH,
+    )
+    assert got == ["ok", "ok", "ok", "ok"]

@@ -224,6 +224,41 @@ def test_intake_uses_model_b_when_model_a_does_not_answer(api):
     assert r.status_code == 200 and r.json()["patch"]["objective"] == "Recover heat"
 
 
+def test_intake_merges_both_models_through_the_judge(api):
+    """Item 3: A and B draft independently in parallel; the judge (Model A) merges them into one patch."""
+    from app.routes_tasks import PROJECT_INTAKE_SYSTEM
+    a_reply = json.dumps({"patch": {"objective": "Recover waste heat"}, "reply": "A draft.",
+                          "questions": [], "done": True})
+    b_reply = json.dumps({"patch": {"objective": "Recover waste heat", "type": "Engineering & Validation"},
+                          "reply": "B draft.", "questions": [], "done": True})
+    merged = json.dumps({"patch": {"objective": "Recover waste heat", "type": "Engineering & Validation"},
+                         "reply": "Merged draft.", "questions": [], "done": True})
+    api.llms = (ScriptedLLM("A", a_reply, judge=merged), ScriptedLLM("B", b_reply))
+    r = api.post("/projects/intake", headers=hdr(), json={"mode": "answer", "text": "Plant A", "draft": {}, "round": 1})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["patch"] == {"objective": "Recover waste heat", "type": "Engineering & Validation"}
+    assert body["reply"] == "Merged draft."
+    assert body["questions"] == [] and body["done"] is True
+    # Both models drafted from the intake prompt; Model A then judged (B was not asked to judge).
+    assert api.llms[0].calls[0][0] == PROJECT_INTAKE_SYSTEM
+    assert api.llms[1].calls[0][0] == PROJECT_INTAKE_SYSTEM
+    assert len(api.llms[0].calls) == 2 and len(api.llms[1].calls) == 1
+    assert any("cross-checker" in system for system, _ in api.llms[0].calls)
+
+
+def test_intake_falls_back_to_model_a_when_the_judge_returns_nothing(api):
+    """The judge is a merge step, not a gate: with no scripted verdict both judge calls return nothing, so the
+    endpoint still returns Model A's valid draft instead of failing."""
+    reply = json.dumps({"patch": {"objective": "Recover heat"}, "reply": "Drafted.",
+                        "questions": [], "done": True})
+    api.llms = pair(reply)
+    r = api.post("/projects/intake", headers=hdr(), json={"mode": "finish", "text": "Recover heat", "draft": {}})
+    assert r.status_code == 200
+    assert r.json()["patch"]["objective"] == "Recover heat"
+    assert r.json()["done"] is True
+
+
 def test_intake_says_what_happened_when_both_models_fail(api, monkeypatch):
     from app.config import get_settings
     from app.orchestration.llm import LLMError

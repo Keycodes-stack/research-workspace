@@ -290,6 +290,9 @@ export const api = {
     call<{ id: string }>(`/tasks/${taskId}/comments`, json({ body, anchor_text: anchorText ?? null, parent_id: parentId ?? null })),
   deleteWorkPackageComment: (taskId: string, commentId: string) =>
     call<null>(`/tasks/${taskId}/comments/${commentId}`, { method: "DELETE" }),
+  /** Delete a work package (its research task) and everything that belongs to it. */
+  deleteTask: (taskId: string) =>
+    call<null>(`/tasks/${taskId}`, { method: "DELETE" }),
   resolveWorkPackageComment: (taskId: string, commentId: string, resolved: boolean) =>
     call<{ id: string; resolved: boolean }>(`/tasks/${taskId}/comments/${commentId}`, { method: "PUT", body: JSON.stringify({ resolved }) }),
   setTaskSources: (id: string, source_ids: string[]) =>
@@ -363,9 +366,12 @@ export const api = {
     call<AskResult | NotInSavedSources>(`/threads/${threadId}/ask`,
       json({ question, scope, online: scope !== "uploads", evidence })),
   progress: (threadId: string) => call<{ steps: string[] }>(`/threads/${threadId}/progress`).then((r) => r.steps),
-  /** Live steps of a running evidence run (same shape as progress, keyed by work package task). */
+  /** Live steps of a running evidence run (same steps as progress, keyed by work package task), plus the paper
+   * counts the run genuinely knows right now: papers_done only while papers are being stored, papers_total
+   * once retrieval has picked papers or the models are reading them. Either may be null — no count, no percent. */
   taskProgress: (taskId: string) =>
-    call<{ steps: string[] }>(`/tasks/${taskId}/evidence/progress`).then((r) => r.steps),
+    call<{ steps: string[]; papers_done: number | null; papers_total: number | null }>(
+      `/tasks/${taskId}/evidence/progress`),
   chats: (pid: string) => call<{ chats: ChatRow[] }>(`/projects/${pid}/chats`).then((r) => r.chats),
   createChat: (pid: string, title: string) => call<{ id: string; title: string }>(`/projects/${pid}/chats`, json({ title })),
 };

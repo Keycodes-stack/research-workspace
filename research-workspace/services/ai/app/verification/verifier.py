@@ -154,7 +154,7 @@ def _check(claim: Claim, index: int, chunks: dict[UUID, ContextChunk], cfg: Veri
         return out(False, "weak_support", *best)
 
     if cfg.guards:
-        problem = semantic_problem(claim.text, claim.quote, context, " ".join(c.text for c in cited))
+        problem = semantic_problem(claim.text, claim.quote, context, [c.text for c in cited])
         if problem:
             return out(False, problem, *best)
 

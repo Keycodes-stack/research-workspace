@@ -6,7 +6,8 @@ import type { EvidenceLibrary as Library } from "@/lib/types";
  * The Home run card: a Run / Run again click lands here with ?running= and
  * ?project=, and Home shows that project's research in progress — its own
  * project id, never the Ask project list (which is open-discovery only).
- * No progress % exists anywhere, so a running row shows status only.
+ * While papers are being stored the row shows a real percent, done of total;
+ * while the models read, no percent is shown (done is null then).
  */
 const mockSearch = vi.hoisted(() => ({ params: new URLSearchParams() }));
 const push = vi.fn();
@@ -38,10 +39,14 @@ const projectEvidence = vi.fn(async (pid: string): Promise<Library> =>
   pid === "p2" ? libraryFor([run({ task_id: "t9", code: "WP-9", work_package_title: "Locked work" })]) : libraryFor([]),
 );
 const runTaskEvidence = vi.fn(async (tid: string) => ({ task_id: tid, status: "queued" }));
-const taskProgress = vi.fn(async (tid: string): Promise<string[]> => [
-  "Reading the project and the work package...",
-  "Two models are reading 10 papers...",
-]);
+const taskProgress = vi.fn(async (tid: string) => ({
+  steps: [
+    "Reading the project and the work package...",
+    "Two models are reading 10 papers...",
+  ],
+  papers_done: null,
+  papers_total: 10,
+}));
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -65,10 +70,14 @@ beforeEach(() => {
   projectEvidence.mockImplementation(async (pid: string) =>
     pid === "p2" ? libraryFor([run({ task_id: "t9", code: "WP-9", work_package_title: "Locked work" })]) : libraryFor([]),
   );
-  taskProgress.mockImplementation(async () => [
-    "Reading the project and the work package...",
-    "Two models are reading 10 papers...",
-  ]);
+  taskProgress.mockImplementation(async () => ({
+    steps: [
+      "Reading the project and the work package...",
+      "Two models are reading 10 papers...",
+    ],
+    papers_done: null,
+    papers_total: 10,
+  }));
 });
 
 describe("Home run status card", () => {

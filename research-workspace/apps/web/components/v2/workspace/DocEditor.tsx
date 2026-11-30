@@ -535,6 +535,10 @@ export default function DocEditor({ taskId, projectId }: { taskId: string; proje
             <DocumentEditorContainerComponent
               ref={ref}
               height="100%"
+              /* serialize() must emit the long-form SFDT the backend validates (sections/blocks/inlines/text):
+                 with the editor's default optimizeSfdt:true it emits the optimized form (sec/b/i/tlp) instead,
+                 and every save was refused with 422. The backend accepts both forms; long form stays the stored one. */
+              documentEditorSettings={{ optimizeSfdt: false }}
               toolbarMode="Ribbon"
               ribbonLayout="Classic"
               fileMenuItems={["New", "Export", "Print"]}

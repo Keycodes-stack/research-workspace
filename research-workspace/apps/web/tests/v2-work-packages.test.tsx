@@ -30,6 +30,7 @@ vi.mock("@/lib/api", () => ({
     updateWorkPackage: vi.fn(async () => ({ code: "WP-1", lead_id: "Sara", due_date: null, stage: "Validation", progress: 100 })),
     createWorkPackage: vi.fn(async () => ({ id: "t9", code: "WP-3", title: "Battery tests" })),
     runTaskEvidence: vi.fn(async () => ({ task_id: "t1", status: "queued" })),
+    deleteTask: vi.fn(async () => null),
   },
   getToken: () => "t", setToken: () => {}, consumeTokenFragment: () => {}, ApiError: class extends Error {},
 }));
@@ -110,6 +111,31 @@ describe("work package overview", () => {
     render(<V2Frame><WorkPackageOverview projectId="p1" taskId="t2" /></V2Frame>);
     expect(await screen.findByRole("heading", { name: "Typed" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Stage and progress" })).toBeNull();
+  });
+
+  it("asks before deleting, and only deletes on confirm", async () => {
+    render(<V2Frame><WorkPackageOverview projectId="p1" taskId="t1" /></V2Frame>);
+    await screen.findByRole("heading", { name: "Pilot" });
+    fireEvent.click(screen.getByRole("button", { name: "Delete work package" }));
+    expect(screen.getByText("Delete this work package?")).toBeInTheDocument();
+    expect(api.deleteTask).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Keep" }));
+    expect(screen.queryByText("Delete this work package?")).toBeNull();
+    expect(api.deleteTask).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Delete work package" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await vi.waitFor(() => expect(api.deleteTask).toHaveBeenCalledWith("t1"));
+    expect(push).toHaveBeenCalledWith("/projects/p1");
+  });
+
+  it("shows the error when deleting fails, and stays on the page", async () => {
+    vi.mocked(api.deleteTask).mockRejectedValueOnce(new Error("Nope"));
+    render(<V2Frame><WorkPackageOverview projectId="p1" taskId="t1" /></V2Frame>);
+    await screen.findByRole("heading", { name: "Pilot" });
+    fireEvent.click(screen.getByRole("button", { name: "Delete work package" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(await screen.findByText("Nope")).toBeInTheDocument();
+    expect(push).not.toHaveBeenCalled();
   });
 });
 

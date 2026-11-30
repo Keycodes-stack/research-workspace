@@ -115,3 +115,47 @@ def test_work_package_starts_with_its_own_details_and_is_a_valid_document():
         assert expected in text
     # a brief that is not JSON still gives a valid, blank-ready document
     validate_rich_document(work_package_template("not json", "Plain"))
+
+
+def _optimized_sfdt_doc():
+    """The shape the editor's serialize() emits by default (optimizeSfdt:true): short keys —
+    sec/b/pf/i/tlp, tables as r/c — instead of sections/blocks/inlines/text."""
+    inline = lambda text: {"tlp": text}
+    para = lambda style, text: {"pf": {"stn": style}, "i": [inline(text)]}
+    cell = lambda text: {"b": [para("Normal", text)]}
+    row = lambda *texts: {"c": [cell(t) for t in texts]}
+    table = lambda *rows: {"r": list(rows)}
+    return _json.dumps({
+        "optimizeSfdt": True,
+        "sec": [{
+            "secpr": {"pw": 595.3, "ph": 841.9},
+            "b": [
+                para("Heading 1", "Technical Feasibility Analysis"),
+                para("Normal", "Solid-state cells use a ceramic electrolyte."),
+                table(row("Cell A", "400 Wh/kg")),
+            ],
+        }],
+    })
+
+
+def test_optimized_sfdt_from_the_editor_serialize_is_accepted():
+    # Regression: every workspace save was refused with 422 because validate_sfdt only knew the long form
+    # (sections), while serialize() emits the optimized form (sec) unless optimizeSfdt is turned off.
+    from app.word_export import sfdt_paragraphs, validate_sfdt
+    validate_sfdt(_optimized_sfdt_doc())
+    assert sfdt_paragraphs(_optimized_sfdt_doc()) == [
+        "Technical Feasibility Analysis",
+        "Solid-state cells use a ceramic electrolyte.",
+        "Cell A | 400 Wh/kg",
+    ]
+
+
+def test_long_form_sfdt_is_still_accepted_and_junk_still_refused():
+    from app.word_export import sfdt_paragraphs, validate_sfdt
+    long_form = _json.dumps({"sections": [{"blocks": [
+        {"paragraphFormat": {"styleName": "Normal"}, "inlines": [{"text": "Kept."}]}]}]})
+    validate_sfdt(long_form)
+    assert sfdt_paragraphs(long_form) == ["Kept."]
+    for bad in ["", "not json", "{}", _json.dumps({"sections": "x"}), _json.dumps({"sec": "x"})]:
+        with _pytest.raises(ValueError):
+            validate_sfdt(bad)

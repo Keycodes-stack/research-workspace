@@ -25,7 +25,7 @@ export default function ProjectAccess({ projectId }: { projectId: string }) {
   const [roles, setRoles] = useState<ProjectRole[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
   const [yourRole, setYourRole] = useState("");
-  // Role checks are off while everyone shares one access key (the server setting ROLE_RESTRICTIONS).
+  // Role checks are on by default (the server setting ROLE_RESTRICTIONS); the server reports the live value.
   const [restricted, setRestricted] = useState(false);
   const [error, setError] = useState("");
   const [newRole, setNewRole] = useState({ name: "", level: "viewer" });

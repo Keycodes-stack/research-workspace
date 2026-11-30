@@ -247,3 +247,60 @@ def test_list_progress_is_null_with_no_work_packages(api):
     row = listed(api, p["id"])
     assert row["work_packages"] == 0
     assert row["progress"] is None
+
+
+# ---- stage auto-advance on a completed evidence run (issue 2) -------------------------------------------------
+
+def stage_of(db_url, tid):
+    return on_db(db_url, lambda pool: pool.fetchval(
+        "SELECT w.stage FROM tasks t LEFT JOIN work_packages w ON w.id=t.work_package_id WHERE t.id=$1", UUID(tid)))
+
+
+def set_stage(db_url, tid, stage):
+    on_db(db_url, lambda pool: pool.execute(
+        "UPDATE work_packages SET stage=$2 WHERE id=(SELECT work_package_id FROM tasks WHERE id=$1)",
+        UUID(tid), stage))
+
+
+def finish_run(db_url, tid, status):
+    on_db(db_url, lambda pool: evidence._finish(pool, UUID(tid), status))
+
+
+def test_completed_run_advances_discovery_to_validation(api, db_url):
+    p = make_project(api, [{"title": "Pilot study"}])
+    (tid, _), = runs_by_task(api, p["id"]).items()
+    assert stage_of(db_url, tid) == "Discovery"
+    finish_run(db_url, tid, "complete")
+    assert stage_of(db_url, tid) == "Validation"
+
+
+def test_completed_run_advances_validation_to_business_case(api, db_url):
+    p = make_project(api, [{"title": "Pilot study"}])
+    (tid, _), = runs_by_task(api, p["id"]).items()
+    set_stage(db_url, tid, "Validation")
+    finish_run(db_url, tid, "complete")
+    assert stage_of(db_url, tid) == "Business Case"
+
+
+def test_completed_run_leaves_business_case_unchanged(api, db_url):
+    p = make_project(api, [{"title": "Pilot study"}])
+    (tid, _), = runs_by_task(api, p["id"]).items()
+    set_stage(db_url, tid, "Business Case")
+    finish_run(db_url, tid, "complete")
+    assert stage_of(db_url, tid) == "Business Case"
+
+
+def test_completed_run_leaves_decided_unchanged(api, db_url):
+    # A decision is not a research outcome: a completed run must never auto-advance a work package into "Decided".
+    p = make_project(api, [{"title": "Pilot study"}])
+    (tid, _), = runs_by_task(api, p["id"]).items()
+    set_stage(db_url, tid, "Decided")
+    finish_run(db_url, tid, "complete")
+    assert stage_of(db_url, tid) == "Decided"
+
+
+def test_failed_run_does_not_advance_the_stage(api, db_url):
+    p = make_project(api, [{"title": "Pilot study"}])
+    (tid, _), = runs_by_task(api, p["id"]).items()
+    finish_run(db_url, tid, "failed")
+    assert stage_of(db_url, tid) == "Discovery"

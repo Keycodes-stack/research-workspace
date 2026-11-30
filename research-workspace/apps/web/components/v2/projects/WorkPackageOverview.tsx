@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import TopBar from "@/components/v2/dashboard/TopBar";
 import ProjectsPanel from "@/components/v2/dashboard/ProjectsPanel";
+import RemoveButton from "@/components/v2/ui/RemoveButton";
 import { useProjects } from "@/components/v2/V2Frame";
 import { STATUS_CLS, Stat, dateLabel, priorityChip, projectText } from "@/components/v2/projects/overviewShared";
 import { api } from "@/lib/api";
@@ -33,6 +34,9 @@ export default function WorkPackageOverview({ projectId, taskId }: { projectId: 
   const [saving, setSaving] = useState(false);
   const [stageError, setStageError] = useState("");
   const [gates, setGates] = useState<DecisionGate[]>([]);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
 
   useEffect(() => {
     let live = true;
@@ -82,6 +86,19 @@ export default function WorkPackageOverview({ projectId, taskId }: { projectId: 
   const download = () => {
     setDownloadError("");
     api.downloadWorkPackageDocument(taskId).catch((e) => setDownloadError(e instanceof Error ? e.message : "Could not create the Word document."));
+  };
+  const deleteWorkPackage = async () => {
+    setDeleting(true); setDeleteError("");
+    try {
+      await api.deleteTask(taskId);
+    } catch (e) {
+      setDeleteError(e instanceof Error ? e.message : "The work package could not be deleted.");
+      setConfirmDelete(false);
+      setDeleting(false);
+      return;
+    }
+    // The package is gone: back to the project, whose list no longer shows it.
+    router.push(`${V2}/projects/${projectId}`);
   };
 
   const task = tasks?.find((t) => t.id === taskId);
@@ -242,6 +259,23 @@ export default function WorkPackageOverview({ projectId, taskId }: { projectId: 
               {inherited.map(([label, value]) => <div key={label}><dt className="text-xs font-medium text-[#667085]">{label}</dt><dd className="mt-1 whitespace-pre-line text-sm text-[#344054]">{value}</dd></div>)}
             </dl>}
           </details>
+
+          <section className="rounded-[20px] border border-[#FECDCA] bg-white p-5">
+            <h2 className="text-lg font-semibold text-[#101D37]">Delete work package</h2>
+            <p className="mt-3 text-sm text-[#344054]">This deletes the work package and everything that belongs to it — its research, evidence, document and comments. This cannot be undone.</p>
+            {confirmDelete ? (
+              <span className="mt-4 flex flex-wrap items-center gap-2 text-sm font-medium text-[#344054]">
+                Delete this work package?
+                <button type="button" onClick={() => void deleteWorkPackage()} disabled={deleting}
+                  className="rounded-[10px] bg-[#D92D20] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">{deleting ? "Deleting…" : "Delete"}</button>
+                <button type="button" onClick={() => setConfirmDelete(false)} disabled={deleting}
+                  className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2 text-sm font-semibold text-[#101D37]">Keep</button>
+              </span>
+            ) : (
+              <div className="mt-4"><RemoveButton label="Delete work package" onClick={() => setConfirmDelete(true)} /></div>
+            )}
+            {deleteError && <p role="alert" className="mt-3 text-sm text-[#B42318]">{deleteError}</p>}
+          </section>
         </>}
       </main>
     </div>

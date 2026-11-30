@@ -150,11 +150,15 @@ def test_build_session_sources_with_fallbacks(db_url):
             return httpx.Response(200, content=LIQUID)
         if request.url.path == "/paywall.pdf":
             return httpx.Response(200, content=b"<html>login</html>")
+        if request.url.path == "/forbidden.pdf":
+            return httpx.Response(403)
         return httpx.Response(404)
 
     papers = [
         Paper(title="Good", doi="10.1/good", abstract="good abs", pdf_url="https://x.test/good.pdf", origin="unpaywall"),
         Paper(title="Paywalled", doi="10.1/pay", abstract="Paywalled abstract text.", pdf_url="https://x.test/paywall.pdf"),
+        Paper(title="Forbidden", doi="10.1/forbidden", abstract="Forbidden abstract text.",
+              pdf_url="https://x.test/forbidden.pdf"),
         Paper(title="AbsOnly", doi="10.1/abs", abstract="Only an abstract exists."),
         Paper(title="Nothing", doi="10.1/none"),
     ]
@@ -168,6 +172,12 @@ def test_build_session_sources_with_fallbacks(db_url):
             by = {r.doi: r for r in res}
             assert by["10.1/good"].fulltext == "full_text" and by["10.1/good"].chunks >= 2
             assert by["10.1/pay"].fulltext == "abstract_only" and "pdf failed" in by["10.1/pay"].note
+            # 403 (even after the browser-header retry) falls back to the abstract, not a failed paper/run
+            assert by["10.1/forbidden"].fulltext == "abstract_only" and by["10.1/forbidden"].chunks >= 1
+            assert "pdf failed" in by["10.1/forbidden"].note and "403" in by["10.1/forbidden"].note
+            assert "abstract fallback" in by["10.1/forbidden"].note
+            assert await pool.fetchval(
+                "SELECT fulltext::text FROM sources WHERE doi='10.1/forbidden'") == "abstract_only"
             assert by["10.1/abs"].fulltext == "abstract_only"
             assert by["10.1/none"].fulltext == "failed" and by["10.1/none"].chunks == 0
             assert len(stored) == 1 and next(iter(stored)).endswith(".pdf")
@@ -175,7 +185,7 @@ def test_build_session_sources_with_fallbacks(db_url):
             # re-running the same papers reuses rows instead of duplicating chunks
             again = await build_session_sources(pool, pid, papers, CFG, client=client)
             assert {r.note for r in again} == {"reused"}
-            assert await pool.fetchval("SELECT count(*) FROM sources WHERE project_id=$1", pid) == 4
+            assert await pool.fetchval("SELECT count(*) FROM sources WHERE project_id=$1", pid) == 5
 
         origin = await pool.fetchval("SELECT origin::text FROM sources WHERE doi='10.1/good'")
         assert origin == "unpaywall"
