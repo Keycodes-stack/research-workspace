@@ -265,13 +265,20 @@ export default function NewProjectFlow() {
     }
     if (phase === "setup" && !researchSeeded.current) {
       researchSeeded.current = true;
-      if (draft.mode === "closed_repository") setEvidenceScope("uploads");
+      if (draft.mode === "closed_repository") { setEvidenceScope("uploads"); scopeForcedByMode.current = true; }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 
   // The last assistant request, kept so "Try again" can send exactly the same request.
   const lastIntake = useRef<{ mode: "start" | "answer" | "finish" | "edit"; text: string; history: ChatMessage[]; current: ProjectDraft; round: number } | null>(null);
+
+  // The research mode is the user's choice once they pick it in the Delivery step:
+  // the setup assistant must not overwrite it on a later intake round.
+  const modeChosen = useRef(false);
+  // Whether the evidence scope was forced to uploads by the closed mode (setup-entry
+  // seed or the user's own mode pick): picking open discovery again restores "both".
+  const scopeForcedByMode = useRef(false);
 
   const runIntake = async (mode: "start" | "answer" | "finish" | "edit", text: string, history: ChatMessage[], current: ProjectDraft, currentRound: number) => {
     lastIntake.current = { mode, text, history, current, round: currentRound };
@@ -280,8 +287,12 @@ export default function NewProjectFlow() {
       const response: IntakeResponse = await api.projectIntake({ mode, text, draft: current, asked, history: history.slice(-10), round: currentRound });
       // A field the user filled or edited (has a value and is no longer AI-tagged) is never overwritten by the AI.
       // Exception: mode — its default ("open_discovery") is not a user choice, so the AI may set it to
-      // "closed_repository"; the user reviews the mode in the Review step before creating.
-      const userFilled = Object.keys(current).filter((k) => k !== "mode" && !isBlankValue((current as unknown as Record<string, unknown>)[k]) && !suggested.includes(k));
+      // "closed_repository", unless the user picked a mode in the Delivery step, in which case it is
+      // protected like any user-filled field.
+      const userFilled = Object.keys(current).filter((k) =>
+        k === "mode"
+          ? modeChosen.current
+          : !isBlankValue((current as unknown as Record<string, unknown>)[k]) && !suggested.includes(k));
       const { suggestedKeys } = applyIntakePatch(current, response.patch, userFilled);
       setDraft((old) => applyIntakePatch(old, response.patch, userFilled).draft);
       setSuggested((old) => [...new Set([...old, ...suggestedKeys])]);
@@ -330,6 +341,14 @@ export default function NewProjectFlow() {
   const update = <K extends keyof ProjectDraft>(key: K, value: ProjectDraft[K]) => {
     setDraft((old) => ({ ...old, [key]: value }));
     setSuggested((old) => old.filter((k) => k !== key));
+    // A mode the user picks is theirs: the assistant must not overwrite it, and a closed
+    // repository uses uploads only. Picking open discovery again restores the scope the
+    // closed mode forced to uploads (a scope the user picked themselves is left alone).
+    if (key === "mode") {
+      modeChosen.current = true;
+      if (value === "closed_repository") { setEvidenceScope("uploads"); scopeForcedByMode.current = true; }
+      else if (scopeForcedByMode.current) { setEvidenceScope("both"); scopeForcedByMode.current = false; }
+    }
   };
   const editWithAi = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault(); const form = new FormData(e.currentTarget); const text = String(form.get("change") ?? "").trim(); if (!text) return;
@@ -614,7 +633,7 @@ export default function NewProjectFlow() {
       <div className="flex flex-col gap-4"><Field label="Team assignment" required><select aria-label="Team assignment" className={inputClass} value={draft.team_mode} onChange={(e) => update("team_mode", e.target.value)}><option>Assign participating teams now</option><option>Department leads assign their teams later</option></select></Field>{field("teams", "Participating teams (one per line)", true)}{field("stakeholders", "Key stakeholders", true)}{field("decision_notes", "Stakeholder and decision notes", true)}{field("external_orgs", "External organizations", true)}</div>
     </div>;
     if (at === 2) return <div className="flex flex-col gap-6">
-      <div className="grid gap-4 md:grid-cols-2"><Field label="Research mode" suggested><p aria-label="Research mode" className={`${inputClass} bg-[#FAFAFA] text-[#475467]`}>{draft.mode === "closed_repository" ? "Closed repository · uses approved sources only" : "Open discovery · searches scholarly sources"}</p></Field>{selectField("approach", "Delivery approach", SPEC_OPTIONS.approach)}{selectField("reporting", "Reporting frequency", SPEC_OPTIONS.reporting)}{field("budget", "Indicative budget", false, "number")}{selectField("currency", "Currency", SPEC_OPTIONS.currency)}{field("resources", "Resource assumptions", true)}</div>
+      <div className="grid gap-4 md:grid-cols-2"><Field label="Research mode" suggested><select aria-label="Research mode" className={inputClass} value={draft.mode} onChange={(e) => update("mode", e.target.value as ProjectDraft["mode"])}><option value="open_discovery">Open discovery · searches scholarly sources</option><option value="closed_repository">Closed repository · uses approved sources only</option></select></Field>{selectField("approach", "Delivery approach", SPEC_OPTIONS.approach)}{selectField("reporting", "Reporting frequency", SPEC_OPTIONS.reporting)}{field("budget", "Indicative budget", false, "number")}{selectField("currency", "Currency", SPEC_OPTIONS.currency)}{field("resources", "Resource assumptions", true)}</div>
       <div className="rounded-[14px] border border-[#EDEDF0] p-4"><div className="mb-3 flex items-center justify-between"><div><h3 className="font-semibold text-[#101D37]">Workstreams</h3><p className="text-xs text-[#667085]">Each workstream becomes a draft research package.</p></div><button type="button" onClick={() => update("workstreams", [...draft.workstreams, { name: "", department: "", team: "", output: "", owner: "", reviewer: "", start: "", due: "", dependencies: "" }])} className="rounded-lg border border-[#EDEDF0] px-3 py-2 text-sm font-medium">+ Add workstream</button></div>
         {draft.workstreams.map((w, i) => <div key={i} className="mb-4 grid gap-3 border-t border-[#EDEDF0] pt-4 md:grid-cols-2">{(["name", "department", "team", "output", "owner", "reviewer", "start", "due", "dependencies"] as const).map((k) => { const label = k === "name" ? `Workstream ${i + 1}` : `Workstream ${i + 1} ${k === "start" ? "start date" : k === "due" ? "due date" : k}`; return <Field key={k} label={label} suggested={aiTagged("workstreams") && !isBlankValue(w[k])} required={k === "name" || k === "owner" || k === "output"}>{k === "team"
   ? <ChoiceInput label={label} value={w[k]} options={draft.teams} addLabel="+ Add new team…"
