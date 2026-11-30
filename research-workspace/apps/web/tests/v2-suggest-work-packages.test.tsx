@@ -65,7 +65,7 @@ vi.mock("@/lib/api", () => ({
     suggestWorkPackages: vi.fn(async () => ({ suggestions, reply: "Two suggestions.", model: "test-model" })),
     runTaskEvidence: vi.fn(async () => ({ task_id: "t1", status: "queued" })),
   },
-  getToken: () => "t", setToken: () => {}, consumeTokenFragment: () => {}, ApiError: class extends Error {},
+  getToken: () => "t", setToken: () => {}, consumeTokenFragment: () => {}, ApiError: class extends Error {}, httpStatusOf: (e: unknown) => (e && typeof e === "object" && "status" in e && typeof (e as { status: unknown }).status === "number" ? (e as { status: number }).status : null),
 }));
 
 import V2Frame from "@/components/v2/V2Frame";

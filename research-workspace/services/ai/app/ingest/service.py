@@ -73,7 +73,11 @@ async def ingest_abstract(pool: asyncpg.Pool, source_id: UUID, abstract: str, cf
     )
 
 
-# ---- Mode A: turn discovered papers into the session's source of truth -----
+# One paper gets at most this long for its whole store (download + extract + embed + archive): a large
+# PDF at the 50 MB cap fits comfortably, while a true stall is cut off at 3 minutes instead of freezing
+# the "Stored N of M" counter for the rest of the run. A paper that misses it is recorded failed like
+# any other paper failure, and the batch continues with the papers that stored.
+PER_PAPER_TIMEOUT_S = 180
 
 @dataclass
 class SourceResult:
@@ -106,18 +110,20 @@ async def build_session_sources(
     on_event: Callable[[str, dict], None] | None = None,
     concurrency: int = 3,
     in_library: bool = False,
+    per_paper_timeout_s: float = PER_PAPER_TIMEOUT_S,
 ) -> list[SourceResult]:
     """Persist discovered papers as sources and ingest them. Tries the PDF first;
     on any download/parse failure falls back to the abstract."""
     emit = on_event or (lambda s, d: None)
     sem = asyncio.Semaphore(concurrency)
 
-    async def one(p: Paper) -> SourceResult:
+    async def _store_one(p: Paper, state: dict) -> SourceResult:
         async with sem:
             sid = await pool.fetchval(
                 INSERT_SOURCE, project_id, p.origin, p.doi, p.title, p.authors, p.venue,
                 p.year, p.cited_by_count, p.abstract, p.source_url, p.pdf_url, in_library,
             )
+            state["sid"] = sid
             if sid is None:  # same DOI already in this project: reuse it
                 row = await pool.fetchrow(
                     """SELECT s.id, s.fulltext::text AS fulltext,
@@ -166,5 +172,31 @@ async def build_session_sources(
 
             await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", sid)
             return SourceResult(sid, p.doi, p.title, "failed", 0, note + "no text available")
+
+    async def one(p: Paper) -> SourceResult:
+        # A stalled paper must not freeze the batch: it gets its own deadline, and a paper that misses
+        # it is recorded failed like any other paper failure, so gather() completes and the run continues
+        # with the papers that stored. Only the per-paper timeout is caught here: an outer cancellation
+        # (the run being cancelled, or the run timeout) raises CancelledError, which must keep
+        # propagating so the run itself stops instead of limping on paper by paper.
+        # Honest limit: wait_for cannot stop a sync embedding thread already running (to_thread) or a
+        # boto3 call inside one — the await is cancelled promptly, but the thread finishes in the
+        # background. The run still ends on time and frees its slot; the thread cannot block a retry.
+        state: dict = {}
+        try:
+            return await asyncio.wait_for(_store_one(p, state), per_paper_timeout_s)
+        except asyncio.TimeoutError:
+            sid = state.get("sid")
+            if sid is None:
+                # The INSERT itself stalled, so no row exists to mark failed: this is not a paper
+                # failure, and the timeout ends the phase instead. The run timeout bounds the run.
+                raise
+            log.warning("paper store timed out for doi=%s after %ss", p.doi, per_paper_timeout_s)
+            try:
+                await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", sid)
+            except Exception:
+                log.warning("could not mark timed-out source failed for doi=%s", p.doi)
+            return SourceResult(sid, p.doi, p.title, "failed", 0,
+                                f"timed out after {per_paper_timeout_s:g}s")
 
     return list(await asyncio.gather(*(one(p) for p in papers)))

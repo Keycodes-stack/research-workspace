@@ -63,6 +63,7 @@ vi.mock("@/lib/api", () => ({
     createThread: (...args: unknown[]) => createThread(...(args as [])),
     evidenceDetail: (...args: unknown[]) => evidenceDetail(...(args as [])),
   },
+  httpStatusOf: (e: unknown) => (e && typeof e === "object" && "status" in e && typeof (e as { status: unknown }).status === "number" ? (e as { status: number }).status : null),
 }));
 vi.mock("@/components/v2/V2Frame", () => ({
   useProjects: (...args: unknown[]) => useProjectsMock(...(args as [])),
@@ -122,6 +123,9 @@ describe("Evidence Library", () => {
   it("re-runs a finished work package and opens its research chat", async () => {
     render(<EvidenceLibrary id="p1" />);
     await userEvent.click(await screen.findByRole("button", { name: "Run again" }));
+    // The thread is found before the run starts: no orphaned run if the click is interrupted.
+    expect(task).toHaveBeenCalledWith("t1");
+    expect(vi.mocked(task).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(runTaskEvidence).mock.invocationCallOrder[0]);
     expect(runTaskEvidence).toHaveBeenCalledWith("t1");
     await waitFor(() => expect(push).toHaveBeenCalledWith("/projects/p1/ask/th-old"));
     expect(createThread).not.toHaveBeenCalled();
@@ -131,9 +135,28 @@ describe("Evidence Library", () => {
     runTaskEvidence.mockRejectedValueOnce(new Error("The models are busy."));
     render(<EvidenceLibrary id="p1" />);
     await userEvent.click(await screen.findByRole("button", { name: "Run again" }));
+    expect(task).toHaveBeenCalledWith("t1");          // the thread was found first, then the run failed
     expect(runTaskEvidence).toHaveBeenCalledWith("t1");
     expect(push).not.toHaveBeenCalled();
     expect(await screen.findByRole("alert")).toHaveTextContent("The models are busy.");
+  });
+
+  it("opens the run's chat when the run start 409s because it is already going", async () => {
+    runTaskEvidence.mockRejectedValueOnce(Object.assign(new Error("Already being researched."), { status: 409 }));
+    render(<EvidenceLibrary id="p1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Run again" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/projects/p1/ask/th-old"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("starts no run when the research chat cannot be created", async () => {
+    task.mockResolvedValueOnce({ id: "t1", title: "Chassis research", threads: [] } as never);
+    createThread.mockRejectedValueOnce(new Error("Could not create the chat."));
+    render(<EvidenceLibrary id="p1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Run again" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not create the chat.");
+    expect(runTaskEvidence).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
   });
 
   it("shows a loading state, not zeros or 'No work packages yet', while the evidence loads", () => {

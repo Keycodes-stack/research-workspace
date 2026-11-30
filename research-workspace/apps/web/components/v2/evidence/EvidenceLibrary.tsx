@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api } from "@/lib/api";
+import { api, httpStatusOf } from "@/lib/api";
 import { useProjects } from "@/components/v2/V2Frame";
 import { ModelLogo } from "@/components/v2/knowledge/ModelLogos";
 import { reportToMarkdown } from "@/lib/evidenceReport";
@@ -99,32 +99,42 @@ export default function EvidenceLibrary({ id }: { id: string }) {
 
   const runAgain = async (taskId: string) => {
     setBusy(taskId);
+    // The thread comes FIRST: a run with no thread is invisible in the UI, and a close, crash or
+    // network drop between the run start and the thread insert used to orphan a live run with no way
+    // back to it. Threads belong to the task, newest first: reuse the most recent one, or create one
+    // for this run. If no thread can be found or created, no run is started at all.
+    // `busy` stays set until navigation so the button cannot be pressed twice while the run starts.
+    let threadId: string;
+    try {
+      const detail = await api.task(taskId);
+      const existing = detail.threads?.[0];
+      if (existing) {
+        threadId = existing.id;
+      } else {
+        const title = (data?.runs ?? []).find((r) => r.task_id === taskId)?.work_package_title ?? detail.title;
+        threadId = (await api.createThread(taskId, `${title} — research`)).id;
+      }
+    } catch (e) {
+      // No thread, so no run was started: stay here and show why, do not navigate anywhere.
+      setError(e instanceof Error ? e.message : "The research chat could not be opened.");
+      setBusy(null);
+      return;
+    }
     try {
       await api.runTaskEvidence(taskId);
     } catch (e) {
+      // A 409 means the run is already going: open its chat, which is the thread just found or created.
+      if (httpStatusOf(e) === 409) {
+        router.push(`${V2}/projects/${id}/ask/${threadId}`);
+        return;
+      }
       // The run did not start: stay here and show why, do not navigate anywhere.
       setError(e instanceof Error ? e.message : "Could not start the research.");
       setBusy(null);
       return;
     }
     // The run is now going on the server: open the work package's research chat, same browser tab.
-    // Threads belong to the task, newest first: reuse the most recent one, or create one for this run.
-    // `busy` stays set until navigation so the button cannot be pressed twice while the chat is found.
-    try {
-      const detail = await api.task(taskId);
-      const existing = detail.threads?.[0];
-      if (existing) {
-        router.push(`${V2}/projects/${id}/ask/${existing.id}`);
-        return;
-      }
-      const title = (data?.runs ?? []).find((r) => r.task_id === taskId)?.work_package_title ?? detail.title;
-      const created = await api.createThread(taskId, `${title} — research`);
-      router.push(`${V2}/projects/${id}/ask/${created.id}`);
-    } catch (e) {
-      // The run started, but the chat could not be opened: stay here and show why.
-      setError(e instanceof Error ? e.message : "The research started, but the research chat could not be opened.");
-      setBusy(null);
-    }
+    router.push(`${V2}/projects/${id}/ask/${threadId}`);
   };
 
   // Opened from one work package's sidebar (?work_package=<task id>): everything below is that package only.

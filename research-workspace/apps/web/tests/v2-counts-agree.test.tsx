@@ -68,7 +68,7 @@ vi.mock("@/lib/api", () => ({
     downloadWorkPackageDocument: vi.fn(async () => {}),
     downloadProjectDocument: vi.fn(async () => {}),
   },
-  getToken: () => "t", setToken: () => {}, consumeTokenFragment: () => {}, ApiError: class extends Error {},
+  getToken: () => "t", setToken: () => {}, consumeTokenFragment: () => {}, ApiError: class extends Error {}, httpStatusOf: (e: unknown) => (e && typeof e === "object" && "status" in e && typeof (e as { status: unknown }).status === "number" ? (e as { status: number }).status : null),
 }));
 
 import V2Frame from "@/components/v2/V2Frame";

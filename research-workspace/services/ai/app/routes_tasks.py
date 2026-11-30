@@ -1817,15 +1817,6 @@ async def ask(
     await pool.execute(
         "UPDATE messages SET model_b_raw = model_b_raw || jsonb_build_object('final', $2::jsonb) WHERE id=$1",
         mid, json.dumps(payload))
-    # The chat is saved to the project as its work package (evidence + overview). Never blocks or breaks the answer.
-    if cfg.chat_work_packages:
-        from .chat_work_package import save_chat_work_package
-        wp = await save_chat_work_package(pool, th["project_id"], thread_id, user)
-        if wp:
-            payload["work_package"] = wp
-            await pool.execute(
-                "UPDATE messages SET model_b_raw = jsonb_set(model_b_raw, '{final,work_package}', $2::jsonb) WHERE id=$1",
-                mid, json.dumps(wp))
     return payload
 
 

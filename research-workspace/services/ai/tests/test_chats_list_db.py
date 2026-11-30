@@ -71,12 +71,15 @@ def test_failed_and_waiting_runs(api, db_url):
     p = mk_project(api, mode="open_discovery")
     failed = make_research_task(api, p, "Failed one")
     make_thread(api, failed)
-    set_run(db_url, failed, p, "failed")
+    set_run(db_url, failed, p, "failed", finished="+1 minute")   # finished after the waiting one: sorts first
     waiting = make_research_task(api, p, "Waiting one")
     make_thread(api, waiting)
     set_run(db_url, waiting, p, "waiting")
     chats = list_chats(api, p)
-    assert [c["task_id"] for c in chats] == [waiting]   # failed: no results to open; waiting: needs approval
+    # A failed run is listed too: the thread is where its error and Retry live, not a dead end. A just-failed
+    # run sorts near the top, by its finished_at.
+    assert [c["task_id"] for c in chats] == [failed, waiting]
+    assert chats[0]["kind"] == "research" and chats[0]["title"] == "Failed one"
 
 
 def test_only_the_latest_thread_per_work_package_is_listed(api, db_url):

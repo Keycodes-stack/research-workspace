@@ -1,0 +1,192 @@
+"""Timeouts and cancel for evidence runs (pure Python; no database).
+
+The live run is bounded three ways: each paper gets its own deadline inside the store phase, the whole
+guarded run gets one deadline, and a running run can be cancelled. These tests prove each bound fires
+quickly, with a tiny timeout or a hanging fake — never by waiting out the real 180s / 900s values.
+The LIST_CHATS failed-inclusion change is covered by the database tests in test_chats_list_db.py.
+"""
+import asyncio
+import time
+from functools import partial
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+
+from app import evidence
+from app.ingest import service as ingest_service
+from app.ingest.embeddings import HashEmbedder
+from app.ingest.service import IngestConfig, build_session_sources
+from app.ingest.tokenizer import RegexTokenizer
+from app.retrieval.models import Paper
+
+CFG = IngestConfig(embedder=HashEmbedder(), tokenizer=RegexTokenizer())
+
+
+class FakePool:
+    """A pool that records statements; the source INSERT answers with a fresh id."""
+
+    def __init__(self, row=None):
+        self.row = row            # what fetchrow returns (a dict-like row, or None)
+        self.executed = []        # (sql, args) in order
+
+    async def fetchval(self, sql, *args):
+        if "INSERT INTO sources" in sql:
+            return uuid4()
+        return None
+
+    async def fetchrow(self, sql, *args):
+        return self.row
+
+    async def execute(self, sql, *args):
+        self.executed.append((sql, args))
+        return "UPDATE 1"
+
+
+def run_updates(pool):
+    """The evidence_runs UPDATEs _finish wrote: (status, error) per call."""
+    return [(args[1], args[5]) for sql, args in pool.executed if "UPDATE evidence_runs" in sql]
+
+
+async def hanging_download(*args, **kwargs):
+    await asyncio.sleep(3600)
+
+
+# ---- per-paper timeout in the store phase ------------------------------------------------------
+
+def test_stalled_paper_times_out_and_the_phase_completes(monkeypatch):
+    """A paper whose download never returns is recorded failed after its deadline, and the batch still
+    returns results for the other papers instead of freezing on 'Stored N of M'."""
+    monkeypatch.setattr(ingest_service, "download_pdf", hanging_download)
+    pool = FakePool()
+    papers = [
+        Paper(title="Stalled", doi="10.1/stalled", abstract="Stalled abstract.",
+              pdf_url="https://x.test/stalled.pdf"),
+        Paper(title="Nothing", doi="10.1/none"),     # no PDF, no abstract: fails fast on its own
+    ]
+
+    async def go():
+        return await build_session_sources(pool, uuid4(), papers, CFG, client=None, per_paper_timeout_s=0.05)
+
+    started = time.monotonic()
+    results = asyncio.run(go())
+    assert time.monotonic() - started < 5
+    by = {r.doi: r for r in results}
+    assert by["10.1/stalled"].fulltext == "failed" and "timed out" in by["10.1/stalled"].note
+    assert by["10.1/none"].fulltext == "failed"
+    # the timed-out source was marked failed in the store, like any other paper failure
+    assert any("UPDATE sources SET fulltext='failed'" in sql for sql, _ in pool.executed)
+
+
+def test_outer_cancellation_is_not_swallowed_as_a_paper_failure(monkeypatch):
+    """Cancelling the run (the cancel endpoint, or the run timeout) must still cancel the store phase:
+    the per-paper handler catches only its own timeout, never an outer cancellation."""
+    monkeypatch.setattr(ingest_service, "download_pdf", hanging_download)
+    pool = FakePool()
+    papers = [Paper(title="Stalled", doi="10.1/stalled", abstract="Stalled abstract.",
+                    pdf_url="https://x.test/stalled.pdf")]
+
+    async def go():
+        task = asyncio.create_task(
+            build_session_sources(pool, uuid4(), papers, CFG, client=None, per_paper_timeout_s=60))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+
+
+# ---- overall run timeout -----------------------------------------------------------------------
+
+def test_run_guard_times_out_a_hung_run_and_frees_its_slot(monkeypatch):
+    """A run whose research never returns is marked failed with the plain timeout message, quickly,
+    and its semaphore slot is released (both slots free again afterwards)."""
+    pool = FakePool()
+
+    async def hanging(task_id, requested_by):
+        await asyncio.sleep(3600)
+
+    async def fake_pool():
+        return pool
+
+    monkeypatch.setattr(evidence, "run_evidence", hanging)
+    monkeypatch.setattr(evidence, "get_pool", fake_pool)
+    monkeypatch.setattr(evidence, "RUN_TIMEOUT_S", 0.05)
+
+    started = time.monotonic()
+    asyncio.run(evidence._run_guarded(uuid4(), None))
+    assert time.monotonic() - started < 5
+    assert run_updates(pool) == [("failed", "The research timed out. Run it again.")]
+    assert evidence._limit()._value == 2      # the slot the timed-out run held was released
+
+
+# ---- cancel ------------------------------------------------------------------------------------
+
+def test_cancel_marks_the_live_run_failed():
+    """Cancelling a live job marks its run failed with the cancelled message, and the job itself ends
+    cancelled (it never finishes the row a second time)."""
+    pool = FakePool()
+    tid = uuid4()
+
+    async def go():
+        job = asyncio.create_task(asyncio.sleep(3600))
+        evidence._background[tid] = job
+        try:
+            result = await evidence._cancel_live_run(tid, pool)
+        finally:
+            evidence._background.pop(tid, None)
+        await asyncio.sleep(0)               # let the cancellation land
+        return result, job
+
+    result, job = asyncio.run(go())
+    assert result == {"task_id": str(tid), "status": "failed"}
+    assert run_updates(pool) == [("failed", "The research was cancelled.")]
+    assert job.cancelled()
+
+
+def test_cancel_of_a_finished_job_is_a_409():
+    """A job that already finished cannot be cancelled: the run is over, and the chat shows its result."""
+
+    async def go():
+        job = asyncio.create_task(asyncio.sleep(0))
+        await job                            # done before the cancel arrives
+        tid = uuid4()
+        evidence._background[tid] = job
+        try:
+            with pytest.raises(HTTPException) as exc:
+                await evidence._cancel_live_run(tid, FakePool(row={"status": "complete"}))
+        finally:
+            evidence._background.pop(tid, None)
+        assert exc.value.status_code == 409
+        assert "already finished" in exc.value.detail
+
+    asyncio.run(go())
+
+
+def test_cancel_without_a_live_run_is_a_409():
+    """No live job: a finished run reports 'already finished', a task that never ran reports that
+    nothing is being researched. Neither is a cancel."""
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(evidence._cancel_live_run(uuid4(), FakePool(row={"status": "failed"})))
+    assert exc.value.status_code == 409 and "already finished" in exc.value.detail
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(evidence._cancel_live_run(uuid4(), FakePool(row=None)))
+    assert exc.value.status_code == 409 and "not being researched" in exc.value.detail
+
+
+def test_finished_job_is_forgotten_by_the_registry():
+    """The done callback removes a finished job, so a later cancel finds no live run for the task."""
+
+    async def go():
+        tid = uuid4()
+        job = asyncio.create_task(asyncio.sleep(0))
+        evidence._background[tid] = job
+        job.add_done_callback(partial(evidence._forget_job, tid))
+        await job
+        await asyncio.sleep(0)               # let the done callback run
+        return tid
+
+    tid = asyncio.run(go())
+    assert tid not in evidence._background

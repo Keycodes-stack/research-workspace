@@ -11,7 +11,8 @@ import AttachmentGallery from "@/components/v2/projects/AttachmentGallery";
 import NewWorkPackage from "@/components/v2/projects/NewWorkPackage";
 import RefinementBar from "@/components/v2/projects/RefinementBar";
 import { GATE_STATUSES, STATUS_CLS, Stat, charterOf, dateLabel, priorityChip, projectText } from "@/components/v2/projects/overviewShared";
-import { api } from "@/lib/api";
+import { api, httpStatusOf } from "@/lib/api";
+import { researchChatThreadId } from "@/lib/v2/researchChat";
 import { asInsights } from "@/lib/projectIntake";
 import { workPackage, type WorkPackage } from "@/lib/workPackages";
 import type { DecisionGate, GateStatus, Project, TaskRow } from "@/lib/types";
@@ -62,31 +63,49 @@ export default function ProjectOverview({ id }: { id: string }) {
   const startResearch = async (taskId: string) => {
     setResearchError("");
     setStarting((s) => ({ ...s, [taskId]: true }));
+    // The thread comes FIRST: a run with no thread is invisible in the UI, and a close, crash or
+    // network drop between the run start and the thread insert used to orphan a live run with no way
+    // back to it. If no thread can be found or created, no run is started at all.
+    // `starting` stays set until navigation so the button cannot be pressed twice while the run starts.
+    let threadId: string;
+    try {
+      threadId = await researchChatThreadId(taskId, (tasks ?? []).find((t) => t.id === taskId)?.title);
+    } catch (e) {
+      // No thread, so no run was started: stay here and show why, do not navigate anywhere.
+      setResearchError(e instanceof Error ? e.message : "The research chat could not be opened.");
+      setStarting((s) => ({ ...s, [taskId]: false }));
+      return;
+    }
     try {
       await api.runTaskEvidence(taskId);
     } catch (e) {
+      // A 409 means the run is already going: open its chat, which is the thread just found or created.
+      if (httpStatusOf(e) === 409) {
+        router.push(`${V2}/projects/${id}/ask/${threadId}`);
+        return;
+      }
       // The run did not start: stay here and show why, do not navigate anywhere.
       setResearchError(e instanceof Error ? e.message : "The research could not be started.");
       setStarting((s) => ({ ...s, [taskId]: false }));
       return;
     }
     // The run is now going on the server: open the work package's research chat, same browser tab.
-    // Threads belong to the task, newest first: reuse the most recent one, or create one for this run.
-    // `starting` stays set until navigation so the button cannot be pressed twice while the chat is found.
+    router.push(`${V2}/projects/${id}/ask/${threadId}`);
+  };
+  // Open a work package's research chat WITHOUT starting a run: the same thread Run again uses
+  // (reused when it exists, created empty otherwise). Set per work package until navigation, so the
+  // button cannot be pressed twice while the chat opens.
+  const [opening, setOpening] = useState<Record<string, boolean>>({});
+  const openChat = async (taskId: string) => {
+    setResearchError("");
+    setOpening((o) => ({ ...o, [taskId]: true }));
     try {
-      const detail = await api.task(taskId);
-      const existing = detail.threads?.[0];
-      if (existing) {
-        router.push(`${V2}/projects/${id}/ask/${existing.id}`);
-        return;
-      }
-      const title = (tasks ?? []).find((t) => t.id === taskId)?.title ?? detail.title;
-      const created = await api.createThread(taskId, `${title} — research`);
-      router.push(`${V2}/projects/${id}/ask/${created.id}`);
+      const threadId = await researchChatThreadId(taskId, (tasks ?? []).find((t) => t.id === taskId)?.title);
+      router.push(`${V2}/projects/${id}/ask/${threadId}`);
     } catch (e) {
-      // The run started, but the chat could not be opened: stay here and show why.
-      setResearchError(e instanceof Error ? e.message : "The research started, but the research chat could not be opened.");
-      setStarting((s) => ({ ...s, [taskId]: false }));
+      // No thread, so no run was started either: stay here and show why, do not navigate anywhere.
+      setResearchError(e instanceof Error ? e.message : "The research chat could not be opened.");
+      setOpening((o) => ({ ...o, [taskId]: false }));
     }
   };
   const researchLabel = (status: string | undefined) =>
@@ -304,9 +323,13 @@ export default function ProjectOverview({ id }: { id: string }) {
                 <td className="py-3"><span className={`rounded-md px-2 py-1 text-xs font-medium ${STATUS_CLS[displayStatus(wp)] ?? "bg-[#F2F4F7] text-[#475467]"}`}>{displayStatus(wp)}</span></td>
                 <td className="py-3 text-xs text-[#344054]">{sourceCounts[wp.id] ? `${sourceCounts[wp.id].papers} papers · ${sourceCounts[wp.id].uploads} uploads` : "—"}</td>
                 <td className="py-3">
-                  <button type="button" onClick={() => void startResearch(wp.id)}
-                    disabled={!runsLoaded || starting[wp.id] || runStatus[wp.id] === "queued" || runStatus[wp.id] === "running"}
-                    className="rounded-[10px] bg-blue px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">{!runsLoaded ? "Loading…" : starting[wp.id] ? "Starting…" : researchLabel(runStatus[wp.id])}</button>
+                  <span className="flex flex-wrap gap-2">
+                    <button type="button" onClick={() => void openChat(wp.id)} disabled={opening[wp.id]}
+                      className="rounded-[10px] border border-[#EDEDF0] bg-white px-3 py-1.5 text-xs font-semibold text-[#101D37] disabled:opacity-60">{opening[wp.id] ? "Opening…" : "Chat"}</button>
+                    <button type="button" onClick={() => void startResearch(wp.id)}
+                      disabled={!runsLoaded || starting[wp.id] || runStatus[wp.id] === "queued" || runStatus[wp.id] === "running"}
+                      className="rounded-[10px] bg-blue px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">{!runsLoaded ? "Loading…" : starting[wp.id] ? "Starting…" : researchLabel(runStatus[wp.id])}</button>
+                  </span>
                 </td>
               </tr>)}</tbody>
             </table>}{researchError && <p role="alert" className="mt-3 text-sm text-[#B42318]">{researchError}</p>}

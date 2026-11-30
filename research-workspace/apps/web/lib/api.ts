@@ -80,6 +80,14 @@ export class ApiError extends Error {
   }
 }
 
+/** The HTTP status of a failed api call, when the failure carries one (ApiError does). Duck-typed so
+ * callers can branch on a 409 without depending on the error's class. */
+export function httpStatusOf(e: unknown): number | null {
+  if (e && typeof e === "object" && "status" in e && typeof (e as { status: unknown }).status === "number")
+    return (e as { status: number }).status;
+  return null;
+}
+
 function describe(detail: unknown, status: number): string {
   if (typeof detail === "string") return detail;
   if (detail && typeof detail === "object") {
@@ -291,6 +299,9 @@ export const api = {
     call<{ applied: number }>(`/projects/${pid}/refine/apply`, json({ changes })),
   /** Run (or run again) the research for one work package. */
   runTaskEvidence: (tid: string) => call<{ task_id: string; status: string }>(`/tasks/${tid}/evidence/run`, { method: "POST" }),
+  /** Cancel a live research run for one work package: the run is stored as failed with the server's
+   * cancellation note ("The research was cancelled."). 409 when there is no live run or it already finished. */
+  cancelTaskEvidence: (tid: string) => call<{ task_id: string; status: string }>(`/tasks/${tid}/evidence/cancel`, { method: "POST" }),
   evidenceDetail: (tid: string, itemId: string) => call<EvidenceDetail>(`/tasks/${tid}/evidence/${itemId}`),
   /** The work package's Workspace document (plain text). `version` is what the next save must send back. */
   workPackageDocument: (taskId: string) =>

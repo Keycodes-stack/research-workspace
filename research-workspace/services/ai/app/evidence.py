@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 from datetime import date, datetime, timezone
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -35,8 +36,17 @@ router = APIRouter(tags=["evidence"])
 
 REFERENCES_HEADING = "Evidence references"
 _PROVIDER_NAMES = {"mistral": "Mistral", "groq": "Groq", "gemini": "Gemini", "ollama": "Ollama", "compat": "Compat"}
-_background: set[asyncio.Task] = set()     # strong references, so running tasks are not garbage-collected
+_background: dict[UUID, asyncio.Task] = {}  # live run jobs by work-package task: strong references, so running
+# tasks are not garbage-collected, and the cancel endpoint can find the job for a task. Entries are removed
+# by the done callback when the job finishes (see _forget_job).
 _slots: asyncio.Semaphore | None = None    # at most two work packages researched at once (provider rate limits)
+
+
+def _forget_job(task_id: UUID, job: asyncio.Task) -> None:
+    """Drop a finished run from the live-run registry — only if it is still the registered job, so a
+    re-run queued after it can never be forgotten by the earlier job's callback."""
+    if _background.get(task_id) is job:
+        del _background[task_id]
 
 
 def _limit() -> asyncio.Semaphore:
@@ -124,8 +134,8 @@ async def schedule_runs(pool, project_id: UUID, task_ids: list[UUID], requested_
             continue
         queued.append(tid)
         job = asyncio.create_task(_run_guarded(tid, requested_by))
-        _background.add(job)
-        job.add_done_callback(_background.discard)
+        _background[tid] = job
+        job.add_done_callback(partial(_forget_job, tid))
     return queued
 
 
@@ -145,12 +155,17 @@ async def sweep_stale(pool) -> None:
 
 
 RETRY_PAUSES_S = (60, 180)     # the models are often busy for a minute; wait before the next attempts
+# One run gets at most this long in total, retries and their pauses included: live runs take ~5-12 minutes,
+# so 15 minutes is above anything healthy while still bounding a run that stalls part-way (a hung download,
+# a stuck embedding, the models never answering). Past it the run is marked failed, never left 'running'.
+RUN_TIMEOUT_S = 900
+RUN_TIMEOUT_ERROR = "The research timed out. Run it again."
+RUN_CANCELLED_ERROR = "The research was cancelled."
 
 
-async def _run_guarded(task_id: UUID, requested_by: UUID | None) -> None:
+async def _run_with_retries(task_id: UUID, requested_by: UUID | None, pool) -> None:
     """Run the research, retrying automatically when the models are busy. Only after every attempt fails is the work
-    package marked failed, with a plain reason. A row is never left stuck in 'running'."""
-    pool = await get_pool()
+    package marked failed, with a plain reason."""
     last: Exception | None = None
     for attempt in range(len(RETRY_PAUSES_S) + 1):
         try:
@@ -170,6 +185,38 @@ async def _run_guarded(task_id: UUID, requested_by: UUID | None) -> None:
     reason = _cross_check_note(str(last)) if last else "The research did not finish."
     await _finish(pool, task_id, "failed", error=f"{reason} It was tried {len(RETRY_PAUSES_S) + 1} times. "
                                                   "Press Retry to start it again.")
+
+
+async def _run_guarded(task_id: UUID, requested_by: UUID | None) -> None:
+    """Run the research inside one overall deadline (RUN_TIMEOUT_S, retries and their pauses included). A run that
+    stalls past it is marked failed with a plain reason, so a row is never left stuck in 'running' — the
+    start-up sweep covers runs interrupted by a restart instead. The semaphore slot is released by the
+    `async with _limit()` even when the timeout (or a cancel) unwinds the run mid-attempt. An outer
+    cancellation is not caught here: it must keep propagating, and the cancel endpoint marks the row."""
+    pool = await get_pool()
+    try:
+        await asyncio.wait_for(_run_with_retries(task_id, requested_by, pool), RUN_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        log.warning("evidence run for task %s timed out after %ss", task_id, RUN_TIMEOUT_S)
+        await _finish(pool, task_id, "failed", error=RUN_TIMEOUT_ERROR)
+
+
+async def _cancel_live_run(task_id: UUID, pool) -> dict:
+    """Cancel the live research job for one work package and mark its run failed with a plain reason, so the
+    chat shows the error with Retry. The thread and its history are untouched: only the evidence_runs row
+    changes. A run that already finished (or never started) is a 409, not a cancel."""
+    job = _background.get(task_id)
+    if job is None or job.done():
+        row = await pool.fetchrow("SELECT status FROM evidence_runs WHERE task_id=$1", task_id)
+        if row is not None and row["status"] in ("complete", "failed", "waiting"):
+            raise HTTPException(409, "This research has already finished.")
+        raise HTTPException(409, "This work package is not being researched right now.")
+    job.cancel()
+    # The cancelled guard never finishes the row itself (CancelledError is not an Exception its retry loop
+    # catches), so the row is marked here. The guard may already have been inside _finish when the cancel
+    # landed; both write 'failed', so the row ends failed either way.
+    await _finish(pool, task_id, "failed", error=RUN_CANCELLED_ERROR)
+    return {"task_id": str(task_id), "status": "failed"}
 
 
 # Stage auto-advance (PROVISIONAL — needs the manager to confirm it): when an evidence run completes, the work
@@ -865,6 +912,15 @@ async def run_task_evidence(task_id: UUID, user: UUID = Depends(require_user), p
     if not queued:
         raise HTTPException(409, "This work package is already being researched.")
     return {"task_id": str(task_id), "status": "queued"}
+
+
+@router.post("/tasks/{task_id}/evidence/cancel")
+async def cancel_task_evidence(task_id: UUID, user: UUID = Depends(require_user), pool=Depends(get_pool)):
+    """Cancel the research currently running for one work package. The run is marked failed with a plain
+    reason, so the chat shows the error with Retry; the thread and its history are kept. Same access
+    check as starting a run: only a researcher on the project may cancel it."""
+    await task_for_user(pool, task_id, user, "researcher")
+    return await _cancel_live_run(task_id, pool)
 
 
 @router.get("/tasks/{task_id}/evidence/references")

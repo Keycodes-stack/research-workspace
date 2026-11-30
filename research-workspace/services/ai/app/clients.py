@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 import asyncpg
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 import redis.asyncio as aioredis
 from pgvector.asyncpg import register_vector
@@ -88,6 +89,11 @@ def get_s3():
                     aws_access_key_id=s.s3_access_key,
                     aws_secret_access_key=s.s3_secret_key,
                     region_name=s.s3_region,
+                    # boto3 has no timeout by default: a stalled put would hang the storing thread until
+                    # the per-paper timeout ends the run. Bound each connect and each read instead, so a
+                    # dead store fails fast. (The timeouts are per attempt, so botocore's retries can
+                    # still stretch a fully wedged endpoint; the per-paper timeout is the backstop.)
+                    config=Config(connect_timeout=10, read_timeout=60),
                 )
                 try:
                     client.head_bucket(Bucket=s.s3_bucket)

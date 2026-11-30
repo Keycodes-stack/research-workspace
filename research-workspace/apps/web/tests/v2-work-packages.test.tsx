@@ -30,9 +30,11 @@ vi.mock("@/lib/api", () => ({
     updateWorkPackage: vi.fn(async () => ({ code: "WP-1", lead_id: "Sara", due_date: null, stage: "Validation", progress: 100 })),
     createWorkPackage: vi.fn(async () => ({ id: "t9", code: "WP-3", title: "Battery tests" })),
     runTaskEvidence: vi.fn(async () => ({ task_id: "t1", status: "queued" })),
+    task: vi.fn(async () => taskDetail),
+    createThread: vi.fn(async () => ({ id: "th-new" })),
     deleteTask: vi.fn(async () => null),
   },
-  getToken: () => "t", setToken: () => {}, consumeTokenFragment: () => {}, ApiError: class extends Error {},
+  getToken: () => "t", setToken: () => {}, consumeTokenFragment: () => {}, ApiError: class extends Error {}, httpStatusOf: (e: unknown) => (e && typeof e === "object" && "status" in e && typeof (e as { status: unknown }).status === "number" ? (e as { status: number }).status : null),
 }));
 
 import V2Frame from "@/components/v2/V2Frame";
@@ -64,6 +66,13 @@ const legacyTask: TaskRow = { id: "t2", title: "Typed", brief: "Compare cells", 
 const gate: DecisionGate = {
   id: "g1", gate_name: "Gate 1", target_date: "2027-03-15", decision_owner: "Sara", approver: "Director",
   acceptance_criteria: "Payback under 3 years", gate_scope: "Pilot", status: "Pending", decided_at: null,
+};
+
+/** The work package's threads, newest first: starting research reuses the most recent one. */
+const taskDetail = {
+  id: "t1", project_id: "p1", title: "Pilot", status: "draft", mode: "open_discovery",
+  source_lock_hash: null, source_ids: [],
+  threads: [{ id: "th-old", title: "Pilot — research", created_at: "2026-11-30T10:00:00Z" }],
 };
 
 beforeEach(() => {
@@ -152,6 +161,9 @@ describe("starting research", () => {
     fireEvent.click(starting);                       // a second press does nothing while it is disabled
     finish();
     await vi.waitFor(() => expect(api.runTaskEvidence).toHaveBeenCalledTimes(1));
+    // The thread was found before the run started, and the run opens that thread's chat.
+    expect(vi.mocked(api.task).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.runTaskEvidence).mock.invocationCallOrder[0]);
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith("/projects/p1/ask/th-old"));
   });
 });
 

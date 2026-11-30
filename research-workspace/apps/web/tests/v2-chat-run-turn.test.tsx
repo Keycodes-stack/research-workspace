@@ -103,6 +103,7 @@ vi.mock("@/lib/api", () => ({
     taskEvidence: vi.fn(async () => evidenceState),
     taskProgress: vi.fn(async () => ({ steps: progressSteps, papers_done: null, papers_total: null })),
     runTaskEvidence: vi.fn(async () => ({ task_id: "t1", status: "queued" })),
+    cancelTaskEvidence: vi.fn(async () => ({ task_id: "t1", status: "failed" })),
   },
   getToken: () => "t", setToken: () => {}, consumeTokenFragment: () => {}, ApiError: class extends Error {},
 }));
@@ -215,6 +216,61 @@ describe("Chat page run turn", () => {
     expect(within(card).getByText(/Strands separate above 90 C/)).toBeInTheDocument();
     expect(within(card).getByText(/Strands separate above 70 C/)).toBeInTheDocument();
     expect(within(card).getByText("What each model found")).toBeInTheDocument();
+  });
+
+  it("shows a Cancel button while the run is live, and cancelling shows the cancelled error with a retry", async () => {
+    evidenceState = { run: queuedRun, items: [] };
+    progressSteps = ["Searching OpenAlex and Europe PMC..."];
+    let finishCancel!: () => void;
+    vi.mocked(api.cancelTaskEvidence).mockImplementationOnce(() => new Promise((resolve) => {
+      finishCancel = () => resolve({ task_id: "t1", status: "failed" });
+    }));
+    renderChat();
+    expect(await screen.findByText("Working on it…")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel research" }));
+    expect(screen.getByRole("button", { name: "Cancelling…" })).toBeDisabled();
+    evidenceState = { run: { ...failedRun, error: "The research was cancelled." }, items: [] };
+    finishCancel();
+    expect(await screen.findByText("The research was cancelled.")).toBeInTheDocument();
+    expect(api.cancelTaskEvidence).toHaveBeenCalledWith("t1");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.queryByText("Working on it…")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel research" })).toBeNull();
+  });
+
+  it("shows no Cancel button once the run has finished", async () => {
+    evidenceState = { run: completeRun, items };
+    renderChat();
+    await screen.findByRole("article", { name: "Answer" });
+    expect(screen.queryByRole("button", { name: "Cancel research" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancelling…" })).toBeNull();
+  });
+
+  it("a failed cancel keeps the live run and shows the error inline", async () => {
+    evidenceState = { run: queuedRun, items: [] };
+    progressSteps = ["Searching OpenAlex and Europe PMC..."];
+    vi.mocked(api.cancelTaskEvidence).mockRejectedValueOnce(new Error("The research already finished."));
+    renderChat();
+    expect(await screen.findByText("Working on it…")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel research" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The research already finished.");
+    expect(screen.getByText("Working on it…")).toBeInTheDocument();
+    expect(screen.getByText("Searching OpenAlex and Europe PMC...")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel research" })).toBeInTheDocument();
+  });
+
+  it("says the run is taking longer than usual after ~10 minutes of unchanged steps", async () => {
+    vi.useFakeTimers();
+    evidenceState = { run: queuedRun, items: [] };
+    progressSteps = ["Searching OpenAlex and Europe PMC..."];
+    renderChat();
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); }); // flush the thread/run load
+    expect(screen.getByText("Working on it…")).toBeInTheDocument();
+    expect(screen.queryByText(/taking longer than usual/)).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(610_000); });
+    expect(screen.getByText("This is taking longer than usual — you can cancel and retry.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel research" })).toBeInTheDocument();
+    expect(screen.getByText("Working on it…")).toBeInTheDocument();   // the note never stops the polling
   });
 
   it("shows a failed run with a retry that restarts the research in the chat", async () => {

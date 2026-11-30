@@ -40,13 +40,16 @@ WHERE t.project_id = $1
     (t.kind = 'chat'
      AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = th.id AND m.role = 'assistant'))
     OR
-    -- a run thread: visible once its work package has a live run, with no Ask needed.
-    -- 'failed' is excluded: a failed run left no results to open, and the start-up sweep marks
-    -- every interrupted run failed, so including it would surface stale threads after a restart.
-    -- One entry per work package: only the latest thread of the task (the one the work-package
-    -- page reuses). evidence_runs has one row per task, so the LEFT JOIN cannot duplicate rows.
+    -- a run thread: visible once its work package has a run of any kind. A failed run is listed too —
+    -- the thread is where its error and Retry live, so hiding it would strand the work package with no
+    -- way back into the chat. (This reverses the earlier exclusion: a failed run left no results to open,
+    -- but it left an error + Retry to open, and a run the start-up sweep marked failed after a restart
+    -- is exactly one the user will want to retry.) A just-failed run sorts near the top: _finish sets
+    -- finished_at on failure, and updated_at takes it. One entry per work package: only the latest
+    -- thread of the task (the one the work-package page reuses). evidence_runs has one row per task, so
+    -- the LEFT JOIN cannot duplicate rows.
     (t.kind = 'research'
-     AND er.status IN ('queued', 'running', 'complete', 'waiting')
+     AND er.status IN ('queued', 'running', 'complete', 'waiting', 'failed')
      AND th.id = (SELECT th2.id FROM threads th2 WHERE th2.task_id = t.id
                   ORDER BY th2.created_at DESC, th2.id DESC LIMIT 1))
   )
@@ -57,7 +60,8 @@ ORDER BY updated_at DESC
 @router.get("/chats")
 async def list_chats(project_id: UUID, pool=Depends(get_pool)):
     """This project's chats, most recently active first: project chats once they have an answer, and
-    run threads once their work package has a live run (a just-finished run sorts to the top)."""
+    run threads once their work package has a run — a failed run included, since its error and Retry
+    live in the chat (a just-finished run sorts to the top)."""
     rows = await pool.fetch(LIST_CHATS, project_id, CHAT_TASK_TITLE)
     return jsonable_encoder({"chats": [dict(r) for r in rows]})
 

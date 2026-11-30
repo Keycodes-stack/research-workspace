@@ -4,10 +4,12 @@ import type { DecisionGate, TaskRow } from "@/lib/types";
 
 /**
  * Run / Run again / Start research / Retry on the Project Overview always opens
- * the work package's research chat after the run has started on the server:
- * the task's most recent thread is reused, or one is created for this run
- * ("<work package title> — research"). A failed start stays on the page and
- * shows the error instead, creating no thread.
+ * the work package's research chat: the thread is found or created FIRST, and only
+ * then does the run start on the server — a run with no thread is invisible in the
+ * UI. The task's most recent thread is reused, or one is created for this run
+ * ("<work package title> — research"). A failed thread lookup or creation starts no
+ * run; a failed start stays on the page and shows the error instead; a 409 (already
+ * running) still opens the run's chat.
  */
 const push = vi.fn();
 vi.mock("next/navigation", () => ({
@@ -68,7 +70,7 @@ vi.mock("@/lib/api", () => ({
     task: vi.fn(async () => taskWithThread),
     createThread: vi.fn(async () => ({ id: "th-new" })),
   },
-  getToken: () => "t", setToken: () => {}, consumeTokenFragment: () => {}, ApiError: class extends Error {},
+  getToken: () => "t", setToken: () => {}, consumeTokenFragment: () => {}, ApiError: class extends Error {}, httpStatusOf: (e: unknown) => (e && typeof e === "object" && "status" in e && typeof (e as { status: unknown }).status === "number" ? (e as { status: number }).status : null),
 }));
 
 import V2Frame from "@/components/v2/V2Frame";
@@ -87,12 +89,15 @@ describe("Run opens the work package's research chat", () => {
     expect(api.createThread).not.toHaveBeenCalled();
   });
 
-  it("Project Overview: no thread yet, so one is created with the work package title", async () => {
+  it("Project Overview: no thread yet, so one is created with the work package title, before the run starts", async () => {
     vi.mocked(api.task).mockResolvedValueOnce(taskWithoutThread as never);
     render(<V2Frame><ProjectOverview id="p1" /></V2Frame>);
     fireEvent.click(await screen.findByRole("button", { name: "Run again" }));
     await waitFor(() => expect(api.runTaskEvidence).toHaveBeenCalledWith("t1"));
     await waitFor(() => expect(api.createThread).toHaveBeenCalledWith("t1", "Pilot — research"));
+    // The thread is created before the run starts: no orphaned run if the click is interrupted.
+    expect(vi.mocked(api.task).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.createThread).mock.invocationCallOrder[0]);
+    expect(vi.mocked(api.createThread).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.runTaskEvidence).mock.invocationCallOrder[0]);
     expect(push).toHaveBeenCalledWith("/projects/p1/ask/th-new");
   });
 
@@ -101,19 +106,39 @@ describe("Run opens the work package's research chat", () => {
     render(<V2Frame><ProjectOverview id="p1" /></V2Frame>);
     fireEvent.click(await screen.findByRole("button", { name: "Run again" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The models are busy.");
+    expect(api.task).toHaveBeenCalledWith("t1");       // the thread was found first, then the run failed
+    expect(api.runTaskEvidence).toHaveBeenCalledWith("t1");
     expect(push).not.toHaveBeenCalled();
-    expect(api.task).not.toHaveBeenCalled();
     expect(api.createThread).not.toHaveBeenCalled();
   });
 
-  it("Project Overview: a failed thread lookup stays on the page and shows the error", async () => {
+  it("Project Overview: a failed thread lookup starts no run and shows the error", async () => {
     vi.mocked(api.task).mockRejectedValueOnce(new Error("Could not load the work package."));
     render(<V2Frame><ProjectOverview id="p1" /></V2Frame>);
     fireEvent.click(await screen.findByRole("button", { name: "Run again" }));
-    await waitFor(() => expect(api.runTaskEvidence).toHaveBeenCalledWith("t1"));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the work package.");
+    expect(api.runTaskEvidence).not.toHaveBeenCalled();
     expect(push).not.toHaveBeenCalled();
     expect(api.createThread).not.toHaveBeenCalled();
+  });
+
+  it("Project Overview: a failed thread creation starts no run and shows the error", async () => {
+    vi.mocked(api.task).mockResolvedValueOnce(taskWithoutThread as never);
+    vi.mocked(api.createThread).mockRejectedValueOnce(new Error("Could not create the chat."));
+    render(<V2Frame><ProjectOverview id="p1" /></V2Frame>);
+    fireEvent.click(await screen.findByRole("button", { name: "Run again" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not create the chat.");
+    expect(api.runTaskEvidence).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("Project Overview: a 409 from the run start still opens the run's chat", async () => {
+    vi.mocked(api.runTaskEvidence).mockRejectedValueOnce(
+      Object.assign(new Error("This work package is already being researched."), { status: 409 }));
+    render(<V2Frame><ProjectOverview id="p1" /></V2Frame>);
+    fireEvent.click(await screen.findByRole("button", { name: "Run again" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/projects/p1/ask/th-old"));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 
@@ -126,12 +151,14 @@ describe("Work Package Overview run opens the research chat", () => {
     expect(api.createThread).not.toHaveBeenCalled();
   });
 
-  it("Work Package Overview: no thread yet, so one is created with the work package title", async () => {
+  it("Work Package Overview: no thread yet, so one is created with the work package title, before the run starts", async () => {
     vi.mocked(api.task).mockResolvedValueOnce(taskWithoutThread as never);
     render(<V2Frame><WorkPackageOverview projectId="p1" taskId="t1" /></V2Frame>);
     fireEvent.click(await screen.findByRole("button", { name: "Run again" }));
     await waitFor(() => expect(api.runTaskEvidence).toHaveBeenCalledWith("t1"));
     await waitFor(() => expect(api.createThread).toHaveBeenCalledWith("t1", "Pilot — research"));
+    expect(vi.mocked(api.task).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.createThread).mock.invocationCallOrder[0]);
+    expect(vi.mocked(api.createThread).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.runTaskEvidence).mock.invocationCallOrder[0]);
     expect(push).toHaveBeenCalledWith("/projects/p1/ask/th-new");
   });
 
@@ -140,8 +167,28 @@ describe("Work Package Overview run opens the research chat", () => {
     render(<V2Frame><WorkPackageOverview projectId="p1" taskId="t1" /></V2Frame>);
     fireEvent.click(await screen.findByRole("button", { name: "Run again" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The models are busy.");
+    expect(api.task).toHaveBeenCalledWith("t1");       // the thread was found first, then the run failed
+    expect(api.runTaskEvidence).toHaveBeenCalledWith("t1");
     expect(push).not.toHaveBeenCalled();
-    expect(api.task).not.toHaveBeenCalled();
     expect(api.createThread).not.toHaveBeenCalled();
+  });
+
+  it("Work Package Overview: a failed thread lookup starts no run and shows the error", async () => {
+    vi.mocked(api.task).mockRejectedValueOnce(new Error("Could not load the work package."));
+    render(<V2Frame><WorkPackageOverview projectId="p1" taskId="t1" /></V2Frame>);
+    fireEvent.click(await screen.findByRole("button", { name: "Run again" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the work package.");
+    expect(api.runTaskEvidence).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+    expect(api.createThread).not.toHaveBeenCalled();
+  });
+
+  it("Work Package Overview: a 409 from the run start still opens the run's chat", async () => {
+    vi.mocked(api.runTaskEvidence).mockRejectedValueOnce(
+      Object.assign(new Error("This work package is already being researched."), { status: 409 }));
+    render(<V2Frame><WorkPackageOverview projectId="p1" taskId="t1" /></V2Frame>);
+    fireEvent.click(await screen.findByRole("button", { name: "Run again" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/projects/p1/ask/th-old"));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

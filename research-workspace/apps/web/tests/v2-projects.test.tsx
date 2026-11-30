@@ -16,7 +16,7 @@ vi.mock("@/lib/api", () => ({
       return [{ id: "t1" }, { id: "t2" }];
     }),
   },
-  getToken: () => "t", setToken: () => {}, consumeTokenFragment: () => {}, ApiError: class extends Error {},
+  getToken: () => "t", setToken: () => {}, consumeTokenFragment: () => {}, ApiError: class extends Error {}, httpStatusOf: (e: unknown) => (e && typeof e === "object" && "status" in e && typeof (e as { status: unknown }).status === "number" ? (e as { status: number }).status : null),
 }));
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(),  usePathname: () => "/projects", useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("next/link", () => ({

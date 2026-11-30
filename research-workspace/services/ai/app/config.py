@@ -86,8 +86,6 @@ class Settings(BaseSettings):
     intake_model_timeout_s: float = 60.0
     intake_total_timeout_s: float = 240.0
     intake_rounds: int = 2
-    # Every completed chat is saved to the project as a work package (its evidence and overview). Off switch for ops.
-    chat_work_packages: bool = True
     # Citation verifier (app/verification)
     fuzzy_threshold: float = 0.9
     min_quote_tokens: int = 3

@@ -1,10 +1,12 @@
 """Evidence library: pure logic (question, labels, references). The database flow is covered by the DB tests."""
 import json
 from datetime import date
+from types import SimpleNamespace
+from uuid import uuid4
 
 from app.evidence import (
     REFERENCES_HEADING, STAGE_AUTO_ADVANCE, _plain, build_question, configured_models, findings_block,
-    model_label, references_block, search_text, sync_sfdt_findings,
+    model_label, read_source_ids, references_block, search_text, sync_sections, sync_sfdt_findings,
 )
 from app.word_export import validate_rich_document, validate_sfdt
 
@@ -265,3 +267,53 @@ def test_add_references_tiptap_behavior_is_unchanged():
     assert pool.saved is not None and pool.flag is True
     assert "stale finding" not in pool.saved
     assert "Stable at 4 C [1]" in pool.saved and "Evidence references" in pool.saved
+
+
+# ---- document section sync (moved from the deleted chat-work-package tests: these test evidence.py, not chats) ----
+
+def _text_of(node):
+    return "".join(c.get("text", "") for c in node.get("content") or [] if isinstance(c, dict))
+
+
+def _all_text(node) -> str:
+    """Every piece of text under a node, including nested lists."""
+    if node.get("type") == "text":
+        return node.get("text", "")
+    return " ".join(_all_text(c) for c in node.get("content") or [] if isinstance(c, dict))
+
+
+_ONE_ITEM = [{"claim_text": "Stable at 4 C", "confirmed": True, "source_id": uuid4(),
+              "source_title": "Smith 2024"}]
+
+
+def test_sync_replaces_only_the_generated_sections_and_keeps_the_users_text():
+    old = [
+        {"type": "heading", "attrs": {"level": 1}, "content": [{"type": "text", "text": "Storage"}]},
+        {"type": "paragraph", "content": [{"type": "text", "text": "My own introduction."}]},
+        {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Findings"}]},
+        {"type": "paragraph", "content": [{"type": "text", "text": "stale finding"}]},
+        {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Recommendations"}]},
+        {"type": "paragraph", "content": [{"type": "text", "text": "My recommendation."}]},
+        {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Evidence references"}]},
+        {"type": "paragraph", "content": [{"type": "text", "text": "[1] old"}]},
+    ]
+    out = sync_sections(old, findings_block(_ONE_ITEM), [])
+    texts = [_text_of(n) for n in out]
+    assert "My own introduction." in texts and "My recommendation." in texts       # the user's text stays
+    assert "stale finding" not in texts and "[1] old" not in texts                  # generated text is replaced
+    assert texts.index("Findings") < texts.index("Recommendations")                  # findings stay in their place
+    assert texts.count("Findings") == 1
+    assert "Stable at 4 C [1]" in _all_text({"content": out})
+
+
+def test_sync_adds_findings_when_the_document_has_none():
+    base = [{"type": "heading", "attrs": {"level": 1}, "content": [{"type": "text", "text": "Plain"}]}]
+    out = sync_sections(base, findings_block([]), [])
+    assert "Findings" in [_text_of(n) for n in out]
+
+
+def test_read_sources_are_listed_once_in_reading_order():
+    a, b = uuid4(), uuid4()
+    hits = [SimpleNamespace(chunk_id=c) for c in ("c1", "c2", "c3")]
+    meta = {"c1": {"source_id": a}, "c2": {"source_id": a}, "c3": {"source_id": b}}
+    assert read_source_ids(hits, meta) == [a, b]

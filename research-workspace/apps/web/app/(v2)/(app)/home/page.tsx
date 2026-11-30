@@ -140,7 +140,7 @@ function HomePageContent() {
             <div className="max-w-[85%] self-end rounded-xl border border-[#EDEDF0] bg-white px-2.5 py-2 text-sm leading-[1.5] text-[#101D37] break-words sm:max-w-[70%]">
               {t.question}
             </div>
-            {t.result && <AnswerCard result={t.result} projectId={projectId ?? undefined} />}
+            {t.result && <AnswerCard result={t.result} />}
             {t.error && <AnswerError message={t.error} onRetry={() => void ask(t.question)} />}
           </div>
         ))}

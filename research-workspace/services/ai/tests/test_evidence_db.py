@@ -108,6 +108,28 @@ def test_retry_after_failure_requeues_and_keeps_the_error_until_then(api, db_url
     assert after["status"] == "queued" and after["error"] is None
 
 
+# ---- cancel ---------------------------------------------------------------------------------------------------
+
+def test_cancel_of_a_finished_run_is_a_409(api, db_url):
+    """A run that already finished cannot be cancelled: the chat shows its result, not a cancel."""
+    p = make_project(api, [{"title": "Done"}])
+    (tid, _), = runs_by_task(api, p["id"]).items()
+    start_research(api, tid)                 # the run must exist before it can finish
+    on_db(db_url, lambda pool: pool.execute(
+        "UPDATE evidence_runs SET status='complete', finished_at=now() WHERE task_id=$1", UUID(tid)))
+    r = api.post(f"/tasks/{tid}/evidence/cancel", headers=hdr())
+    assert r.status_code == 409 and "already finished" in r.text
+
+
+def test_cancel_without_a_run_is_a_409(api, db_url):
+    """A work package that never ran has no live job to cancel."""
+    p = make_project(api, [{"title": "Never ran"}])
+    (tid, _), = runs_by_task(api, p["id"]).items()
+    on_db(db_url, lambda pool: pool.execute("DELETE FROM evidence_runs WHERE task_id=$1", UUID(tid)))
+    r = api.post(f"/tasks/{tid}/evidence/cancel", headers=hdr())
+    assert r.status_code == 409 and "not being researched" in r.text
+
+
 # ---- start-up sweep -------------------------------------------------------------------------------------------
 
 def test_sweep_fails_every_unfinished_run_at_start_up(api, db_url):
