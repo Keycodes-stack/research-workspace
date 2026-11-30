@@ -75,7 +75,7 @@ export interface ChunkMeta {
   label: string; source_id: string; filename: string | null; doi: string | null;
   page_start: number | null; page_end: number | null; sha256: string; text: string;
   /** user_upload | openalex | europe_pmc | unpaywall ...; a link to the paper (DOI or source URL) when known */
-  origin?: string; url?: string | null;
+  origin?: string; url?: string | null; in_library?: boolean;
 }
 export interface FinalClaim {
   text: string; chunk_ids: string[]; quote: string; conditions: string | null;
@@ -216,7 +216,14 @@ export interface CommentsResp { comments: CommentRow[]; summary: Record<string, 
 /* ---- Evidence Library (work package research: papers -> top 10 -> both models -> judge) ---- */
 export type EvidenceStatus = "verified" | "pending";
 export type EvidenceRunStatus = "not_started" | "queued" | "running" | "complete" | "failed" | "waiting";
-export type EvidenceModels = Partial<Record<"model_a" | "model_b", { label: string }>>;
+/** Per-model draft breakdown (same shape as AskResult.models), present once the run stored its dual result
+    (migration 026). Absent on runs made before that, and on runs that ended before the models were asked. */
+export type EvidenceModelBreakdown = {
+  verified: number; purged: number;
+  status?: string | null; notes?: string | null;
+  claims: { text: string; quote: string; verified: boolean; reason: string; match_kind: string | null; chunk_ids: string[] }[];
+};
+export type EvidenceModels = Partial<Record<"model_a" | "model_b", { label: string } & Partial<EvidenceModelBreakdown>>>;
 
 export type EvidenceRun = {
   task_id: string;
@@ -232,6 +239,12 @@ export type EvidenceRun = {
   code?: string | null;
   work_package_title?: string | null;
   sources?: { papers: number; uploads: number };   // source register counts for this work package
+  /** The cross-check summary when the models disagreed (null when they agreed, or no dual result stored). */
+  disagreement?: Disagreement | null;
+  /** The judge's verdict and raw replies (null when no dual result stored). */
+  judge?: { verdict?: Record<string, unknown> | null; raw?: string[] } | null;
+  /** Passage metadata for every chunk the stored drafts cite, keyed by chunk id. */
+  chunks?: Record<string, ChunkMeta>;
 };
 
 export type EvidenceItem = {

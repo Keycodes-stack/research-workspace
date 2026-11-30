@@ -12,6 +12,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.encoders import jsonable_encoder
 
 from .access import task_for_user, project_for_user, task_sources
 from .auth import require_user
@@ -195,13 +196,99 @@ async def _advance_stage(pool, task_id: UUID) -> None:
         task_id, nxt, row["stage"])
 
 
+def dual_values(result) -> dict[str, str | None]:
+    """The four dual-result values a run stores, as JSON text ready for the JSONB columns (UUIDs become
+    strings). A value is NULL when the run produced no such value: an empty record (no model ran), and the
+    disagreement on a run the models agreed on. Only the run's own DualResult goes in — never a re-run."""
+    if result is None:
+        return {"model_a": None, "model_b": None, "judge": None, "disagreement": None}
+    enc = jsonable_encoder({"model_a": result.model_a, "model_b": result.model_b,
+                            "judge": result.judge, "disagreement": result.disagreement})
+    return {k: (json.dumps(v) if v else None) for k, v in enc.items()}
+
+
+def _jsonb(value):
+    """A JSONB column as read by asyncpg: a dict already, or JSON text."""
+    if value is None:
+        return None
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _dual_breakdown(model_a, model_b) -> dict[str, dict[str, Any]]:
+    """Per-model breakdown from the stored run_dual records — the same shape the Ask endpoint returns
+    (routes_tasks._model_breakdown), rebuilt from what the run persisted. The records hold only the claims
+    that survived verification, so purged claims appear as a count only: verify_answer drops them before
+    the record is built, and only the purge reason survives (in the record's issues strings, e.g.
+    "claim 2 purged: quote_not_found"). Every listed claim is verified, so its reason is "ok" — the reason
+    verify_answer records for every verified claim."""
+    out: dict[str, dict[str, Any]] = {}
+    for key, rec in (("model_a", model_a), ("model_b", model_b)):
+        if not rec:
+            continue
+        claims = rec.get("claims") or []
+        out[key] = {
+            "verified": sum(1 for c in claims if c.get("verified")),
+            "purged": rec.get("purged", 0),
+            "status": rec.get("status"),
+            "notes": rec.get("notes"),
+            "claims": [{"text": c.get("text", ""), "quote": c.get("quote", ""),
+                        "verified": bool(c.get("verified")), "reason": "ok",
+                        "match_kind": c.get("match_kind"),
+                        "chunk_ids": [str(x) for x in c.get("chunk_ids") or []]} for c in claims],
+        }
+    return out
+
+
+def _dual_chunk_ids(model_a, model_b, disagreement) -> list[str]:
+    """Every chunk id the stored drafts cite, in first-seen order: the models' claims, the disagreement's
+    own claims and conflict positions."""
+    seen: list[str] = []
+
+    def add(ids):
+        for cid in ids or []:
+            s = str(cid)
+            if s not in seen:
+                seen.append(s)
+
+    for rec in (model_a, model_b):
+        for c in (rec or {}).get("claims") or []:
+            add(c.get("chunk_ids"))
+    d = disagreement or {}
+    for c in (*d.get("model_a_claims", []), *d.get("model_b_claims", [])):
+        add(c.get("chunk_ids"))
+    for conflict in d.get("conflicts", []):
+        for pos in (conflict.get("position_a"), conflict.get("position_b")):
+            if pos:
+                add(pos.get("chunk_ids"))
+    return seen
+
+
+def _chunk_meta_from_rows(rows) -> dict[str, dict[str, Any]]:
+    """Source label, pages and passage text for each chunk — the same shape as the Ask endpoint's chunks map."""
+    return {
+        str(cid): {
+            "label": (r["title"] or r["filename"] or "untitled") + (f", doi:{r['doi']}" if r["doi"] else ""),
+            "source_id": str(r["source_id"]), "filename": r["filename"], "doi": r["doi"], "origin": str(r["origin"]),
+            "url": f"https://doi.org/{r['doi']}" if r["doi"] else r["source_url"], "in_library": r["in_library"],
+            "page_start": r["page_start"], "page_end": r["page_end"],
+            "sha256": r["sha256"], "text": r["text"],
+        } for cid, r in rows.items()
+    }
+
+
 async def _finish(pool, task_id: UUID, status: str, *, statement: str | None = None, papers_read: int = 0,
-                  models: dict | None = None, error: str | None = None) -> None:
+                  models: dict | None = None, error: str | None = None, dual=None) -> None:
+    """Mark a run finished. `dual` is the DualResult of a run whose models were asked: its four stored values
+    go with it. Every other _finish call — early exits, waiting, failed — writes NULL for all four, so a re-run
+    never shows the previous run's drafts."""
+    values = dual_values(dual)
     await pool.execute(
         """UPDATE evidence_runs SET status=$2, statement=$3, papers_read=$4, models=$5::jsonb, error=$6,
+                  model_a=$7::jsonb, model_b=$8::jsonb, judge=$9::jsonb, disagreement=$10::jsonb,
                   finished_at=now()
            WHERE task_id=$1""",
-        task_id, status, statement, papers_read, json.dumps(models or {}), error)
+        task_id, status, statement, papers_read, json.dumps(models or {}), error,
+        values["model_a"], values["model_b"], values["judge"], values["disagreement"])
     if status == "complete":
         await _advance_stage(pool, task_id)
         # The stored progress is hand-kept (default 0), but the list derivation already counts a
@@ -342,7 +429,7 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
                 "INSERT INTO task_sources (task_id, source_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", task_id, source_id)
     models = run_models
     await _finish(pool, task_id, "complete", statement=result.statement or (UNVERIFIED_NOTE if fallback else None),
-                  papers_read=papers_read, models=models)
+                  papers_read=papers_read, models=models, dual=result)
     await _add_references(pool, task_id, items)
     await audit(pool, project_id, requested_by or project_id, "evidence.run", "task", task_id,
                 items=len(items), papers_read=papers_read)
@@ -749,9 +836,25 @@ async def task_evidence(task_id: UUID, user: UUID = Depends(require_user), pool=
     await task_for_user(pool, task_id, user, "viewer")
     run = await pool.fetchrow(
         """SELECT task_id, status, question, statement, papers_read, models, error, references_added, started_at,
-                  finished_at FROM evidence_runs WHERE task_id=$1""", task_id)
+                  finished_at, model_a, model_b, judge, disagreement FROM evidence_runs WHERE task_id=$1""", task_id)
     rows = await pool.fetch(f"{_ITEM_SQL} WHERE i.task_id=$1 ORDER BY i.seq", task_id)
-    return {"run": _run_out(run) if run else None, "items": [_item_out(r) for r in rows]}
+    if run is None:
+        return {"run": None, "items": [_item_out(r) for r in rows]}
+    row = dict(run)
+    out = _run_out(row)
+    model_a, model_b = _jsonb(row.get("model_a")), _jsonb(row.get("model_b"))
+    # The labels stay (the Evidence page reads models[k].label); the breakdown fields join them, so one
+    # object serves both the label chips and the side-by-side drafts. Runs made before migration 026, and
+    # runs that ended before the models were asked, have no stored dual result: models stays labels-only,
+    # and disagreement / judge are null.
+    for key, breakdown in _dual_breakdown(model_a, model_b).items():
+        out["models"].setdefault(key, {}).update(breakdown)
+    out["disagreement"] = _jsonb(row.get("disagreement"))
+    out["judge"] = _jsonb(row.get("judge"))
+    chunk_ids = _dual_chunk_ids(model_a, model_b, out["disagreement"])
+    chunks = await store.fetch_chunks(pool, [UUID(str(c)) for c in chunk_ids]) if chunk_ids else {}
+    out["chunks"] = _chunk_meta_from_rows(chunks)
+    return {"run": out, "items": [_item_out(r) for r in rows]}
 
 
 @router.post("/tasks/{task_id}/evidence/run", status_code=202)

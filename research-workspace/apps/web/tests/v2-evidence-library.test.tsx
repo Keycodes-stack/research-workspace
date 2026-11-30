@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EvidenceLibrary as Library } from "@/lib/types";
@@ -34,6 +34,12 @@ const useProjectsMock = vi.hoisted(() =>
   vi.fn(() => ({ projects: [{ id: "p1", slug: "dna", name: "DNA heat study" }], loading: false, error: null })),
 );
 const runTaskEvidence = vi.fn(async () => ({ task_id: "t1", status: "queued" }));
+const taskWithThread = {
+  id: "t1", title: "Chassis research",
+  threads: [{ id: "th-old", title: "Chassis research — research", created_at: "2026-11-30T10:00:00Z" }],
+};
+const task = vi.fn(async () => taskWithThread);
+const createThread = vi.fn(async () => ({ id: "th-new" }));
 const evidenceDetail = vi.fn(async () => ({
   item: library.items[0],
   passages: [{ chunk_id: "c1", source_title: "Alloy study", page_start: 3, page_end: 3, sha256: "abcdef1234567890", text: "Passage text." }],
@@ -53,6 +59,8 @@ vi.mock("@/lib/api", () => ({
     projectEvidence: (...args: unknown[]) => projectEvidence(...(args as [])),
     project: (...args: unknown[]) => projectById(...(args as [])),
     runTaskEvidence: (...args: unknown[]) => runTaskEvidence(...(args as [])),
+    task: (...args: unknown[]) => task(...(args as [])),
+    createThread: (...args: unknown[]) => createThread(...(args as [])),
     evidenceDetail: (...args: unknown[]) => evidenceDetail(...(args as [])),
   },
 }));
@@ -111,11 +119,12 @@ describe("Evidence Library", () => {
     expect(projectEvidence).toHaveBeenLastCalledWith("p1", { status: "pending" });
   });
 
-  it("re-runs a finished work package and opens the Home tab", async () => {
+  it("re-runs a finished work package and opens its research chat", async () => {
     render(<EvidenceLibrary id="p1" />);
     await userEvent.click(await screen.findByRole("button", { name: "Run again" }));
     expect(runTaskEvidence).toHaveBeenCalledWith("t1");
-    expect(push).toHaveBeenCalledWith("/home?running=t1&project=p1");
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/projects/p1/ask/th-old"));
+    expect(createThread).not.toHaveBeenCalled();
   });
 
   it("stays on the page when the run cannot start", async () => {

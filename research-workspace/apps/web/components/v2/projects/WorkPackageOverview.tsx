@@ -73,15 +73,29 @@ export default function WorkPackageOverview({ projectId, taskId }: { projectId: 
     try {
       await api.runTaskEvidence(taskId);
     } catch (e) {
-      // The run did not start: stay here and show why, do not go to Home.
+      // The run did not start: stay here and show why, do not navigate anywhere.
       setResearchError(e instanceof Error ? e.message : "The research could not be started.");
+      setStarting(false);
       return;
-    } finally {
+    }
+    // The run is now going on the server: open the work package's research chat, same browser tab.
+    // Threads belong to the task, newest first: reuse the most recent one, or create one for this run.
+    // `starting` stays set until navigation so the button cannot be pressed twice while the chat is found.
+    try {
+      const detail = await api.task(taskId);
+      const existing = detail.threads?.[0];
+      if (existing) {
+        router.push(`${V2}/projects/${projectId}/ask/${existing.id}`);
+        return;
+      }
+      const title = (tasks ?? []).find((t) => t.id === taskId)?.title ?? detail.title;
+      const created = await api.createThread(taskId, `${title} — research`);
+      router.push(`${V2}/projects/${projectId}/ask/${created.id}`);
+    } catch (e) {
+      // The run started, but the chat could not be opened: stay here and show why.
+      setResearchError(e instanceof Error ? e.message : "The research started, but the research chat could not be opened.");
       setStarting(false);
     }
-    // The run is now going on the server: open the Home tab, same browser tab,
-    // carrying the run's identity so Home can show the research in progress.
-    router.push(`${V2}/home?running=${taskId}&project=${projectId}`);
   };
   const download = () => {
     setDownloadError("");
