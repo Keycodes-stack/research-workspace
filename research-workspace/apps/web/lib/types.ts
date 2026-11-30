@@ -132,7 +132,9 @@ export interface ResearchSettings {
 }
 /** A follow-up the project's saved sources did not cover: the client is told first, then asks again online. */
 export interface NotInSavedSources { kind: "not_in_saved_sources"; note: string; saved_sources: number }
-export interface ChatRow { id: string; title: string; created_at: string; updated_at: string; turns: number }
+export interface ChatRow { id: string; title: string; created_at: string; updated_at: string; turns: number;
+  /** 'research' for a work-package run thread, 'chat' (or absent) for a plain Ask chat. */
+  kind?: "chat" | "research"; task_id?: string }
 export interface Message {
   id: string; role: "user" | "assistant"; content: string; answer_kind: AnswerKind | null;
   top_similarity: number | null; created_at: string; final: AskResult | null;

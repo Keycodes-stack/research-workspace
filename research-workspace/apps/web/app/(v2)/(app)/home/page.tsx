@@ -199,10 +199,13 @@ function HomePageContent() {
               ) : (
                 <ul className="flex flex-col gap-3">
                   {chats.slice(0, 5).map((c) => (
-                    <li key={c.id}>
-                      <Link href={`${V2}/projects/${projectId}/ask/${c.id}`} className="block truncate text-sm text-body hover:text-[#101D37]">
+                    <li key={c.id} className="flex items-baseline gap-2">
+                      <Link href={`${V2}/projects/${projectId}/ask/${c.id}`} className="block min-w-0 flex-1 truncate text-sm text-body hover:text-[#101D37]">
                         {c.title || "Untitled chat"}
                       </Link>
+                      {c.kind === "research" && (
+                        <span className="shrink-0 rounded border border-[#EDEDF0] px-1.5 py-0.5 text-[11px] leading-none text-body">Research</span>
+                      )}
                     </li>
                   ))}
                 </ul>

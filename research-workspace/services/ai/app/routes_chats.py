@@ -22,20 +22,42 @@ SELECT th.id,
        COALESCE(NULLIF(NULLIF(th.title, ''), $2),
                 (SELECT left(m.content, 120) FROM messages m
                   WHERE m.thread_id = th.id AND m.role = 'user' ORDER BY m.created_at LIMIT 1),
+                CASE WHEN t.kind = 'research' THEN t.title END,
                 'New chat') AS title,
        th.created_at,
-       COALESCE((SELECT max(m.created_at) FROM messages m WHERE m.thread_id = th.id), th.created_at) AS updated_at,
-       (SELECT count(*) FROM messages m WHERE m.thread_id = th.id AND m.role = 'user') AS turns
+       GREATEST(
+           COALESCE((SELECT max(m.created_at) FROM messages m WHERE m.thread_id = th.id), th.created_at),
+           COALESCE(er.finished_at, er.started_at, th.created_at)
+       ) AS updated_at,
+       (SELECT count(*) FROM messages m WHERE m.thread_id = th.id AND m.role = 'user') AS turns,
+       t.kind AS kind,
+       t.id AS task_id
 FROM threads th JOIN tasks t ON t.id = th.task_id
-WHERE t.project_id = $1 AND t.kind = 'chat'
-  AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = th.id AND m.role = 'assistant')   -- a chat is saved once it has an answer
+LEFT JOIN evidence_runs er ON er.task_id = t.id
+WHERE t.project_id = $1
+  AND (
+    -- a project chat: saved once it has an answer, as before
+    (t.kind = 'chat'
+     AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = th.id AND m.role = 'assistant'))
+    OR
+    -- a run thread: visible once its work package has a live run, with no Ask needed.
+    -- 'failed' is excluded: a failed run left no results to open, and the start-up sweep marks
+    -- every interrupted run failed, so including it would surface stale threads after a restart.
+    -- One entry per work package: only the latest thread of the task (the one the work-package
+    -- page reuses). evidence_runs has one row per task, so the LEFT JOIN cannot duplicate rows.
+    (t.kind = 'research'
+     AND er.status IN ('queued', 'running', 'complete', 'waiting')
+     AND th.id = (SELECT th2.id FROM threads th2 WHERE th2.task_id = t.id
+                  ORDER BY th2.created_at DESC, th2.id DESC LIMIT 1))
+  )
 ORDER BY updated_at DESC
 """
 
 
 @router.get("/chats")
 async def list_chats(project_id: UUID, pool=Depends(get_pool)):
-    """This project's chats, most recently active first (a chat appears once it has an answer)."""
+    """This project's chats, most recently active first: project chats once they have an answer, and
+    run threads once their work package has a live run (a just-finished run sorts to the top)."""
     rows = await pool.fetch(LIST_CHATS, project_id, CHAT_TASK_TITLE)
     return jsonable_encoder({"chats": [dict(r) for r in rows]})
 
