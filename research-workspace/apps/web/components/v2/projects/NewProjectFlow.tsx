@@ -12,7 +12,7 @@ import RemoveButton from "@/components/v2/ui/RemoveButton";
 import { api } from "@/lib/api";
 import type { DiscoveredPaper, EvidenceScope, Person } from "@/lib/types";
 import { ModelsPicker, ReasoningPicker, SourcesPicker } from "@/components/v2/knowledge/ResearchPickers";
-import { useKnowledge } from "@/lib/v2/design/knowledge";
+import { useKnowledge, filterKnownRepoIds } from "@/lib/v2/design/knowledge";
 import { DEFAULT_PANEL } from "@/lib/v2/design/ai/models";
 import {
   EMPTY_PROJECT_DRAFT,
@@ -236,7 +236,7 @@ export default function NewProjectFlow() {
   const knowledge = useKnowledge();
   const [evidenceScope, setEvidenceScope] = useState<EvidenceScope>("both");
   const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>(() =>
-    knowledge.repos.filter((r) => r.active).map((r) => r.id));
+    filterKnownRepoIds(knowledge.repos.filter((r) => r.active).map((r) => r.id)));
   const [modelPanel, setModelPanel] = useState<string>(DEFAULT_PANEL);
   const [reasoning, setReasoning] = useState<string>(() => knowledge.reasoning);
   /** The pickers, shared by the prompt phase and the Sources step, bound to the wizard state above. */
@@ -454,7 +454,7 @@ export default function NewProjectFlow() {
       // intake_qa travels in the declared body type; the server stores it as the setup thread.
       const completeBody = {
         name: draft.name, mode: draft.mode, meta, charter: draft, work_packages, intake_qa: intakeQa,
-        research_settings: { evidence_scope: evidenceScope, repo_ids: selectedRepoIds, panel: modelPanel, reasoning },
+        research_settings: { evidence_scope: evidenceScope, repo_ids: filterKnownRepoIds(selectedRepoIds), panel: modelPanel, reasoning },
       };
       const project = await api.createProjectComplete(completeBody);
       const uploads = [...pdfs.map((file) => api.upload(project.id, file)), ...images.map((file) => api.uploadProjectAttachment(project.id, file))];

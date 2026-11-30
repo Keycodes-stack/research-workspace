@@ -204,6 +204,12 @@ export const ROW_LIMITS = {
   risks: { max: 12, fields: { risk: 300, owner: 120, severity: 20, response: 500 } },
 } as const;
 
+/** Total size cap for the charter JSON the wizard sends as `charter` in POST /projects/complete.
+ *  Mirrors services/ai/app/routes_tasks.py ProjectCompleteIn._bounded_charter (100_000). The wizard's
+ *  own per-field limits allow a charter of ~52k, so the old 40k cap rejected drafts the wizard itself
+ *  produces; 100k gives headroom and the charter is stored as JSONB (no DB size limit). */
+export const CHARTER_JSON_MAX_CHARS = 100_000;
+
 /** Human-readable list of charter values longer than their limits (empty when everything fits). */
 export function charterOverLimits(draft: ProjectDraft): string[] {
   const problems: string[] = [];
@@ -226,6 +232,10 @@ export function charterOverLimits(draft: ProjectDraft): string[] {
       }
     }
   }
+  // Total size: every field can be within its own limit while the charter JSON as a whole still
+  // exceeds what the server accepts — flag it here so the wizard blocks Create instead of 422ing.
+  const charterJsonLength = JSON.stringify(draft).length;
+  if (charterJsonLength > CHARTER_JSON_MAX_CHARS) problems.push(`charter (${charterJsonLength} of at most ${CHARTER_JSON_MAX_CHARS} characters)`);
   return problems;
 }
 

@@ -88,15 +88,91 @@ export function httpStatusOf(e: unknown): number | null {
   return null;
 }
 
-function describe(detail: unknown, status: number): string {
+/** FastAPI 422 bodies carry `detail` as an array of {loc, msg, type} errors. Turn the FIRST error
+ * into one short plain-words sentence naming the field that failed, or null when no field can be
+ * named (the caller then falls back to the generic message). Never shows raw JSON or the pydantic
+ * type name. Defensive throughout: loc may or may not start with "body", msg may be any string,
+ * and any unshaped entry falls through to null instead of throwing. */
+function describeValidationErrors(errors: unknown): string | null {
+  if (!Array.isArray(errors) || errors.length === 0) return null;
+  const first = errors[0];
+  if (!first || typeof first !== "object") return null;
+  const err = first as { loc?: unknown; msg?: unknown; type?: unknown; input?: unknown };
+  const rawLoc = Array.isArray(err.loc)
+    ? err.loc.filter((p): p is string | number => typeof p === "string" || typeof p === "number")
+    : [];
+  // FastAPI prefixes every location with "body"; it is not a field name.
+  const path = rawLoc[0] === "body" ? rawLoc.slice(1) : rawLoc;
+  if (path.length === 0) return null;
+  const msg = typeof err.msg === "string" ? err.msg : "";
+  const type = typeof err.type === "string" ? err.type : "";
+  const maxMatch = /at most (\d+)/.exec(msg);
+  const max = maxMatch ? Number(maxMatch[1]) : null;
+  const tooLong = type === "string_too_long" || /should have at most \d+ characters/.test(msg);
+  const missing = type === "missing" || type === "string_too_short" || /field required/i.test(msg);
+  const tooMany = type === "too_long" || /should have at most \d+ items/.test(msg);
+  const pretty = (seg: string) => {
+    const words = seg.replace(/_/g, " ").trim();
+    return words ? words[0].toUpperCase() + words.slice(1) : seg;
+  };
+  // The rejected value, when pydantic echoes it back (e.g. a bad panel id). Shown only when it is
+  // a short plain string, so nothing odd ever reaches the user.
+  const input = typeof err.input === "string" && err.input.trim() && err.input.length <= 60 && !/[\r\n]/.test(err.input)
+    ? err.input.trim() : null;
+
+  const [head, ...rest] = path;
+  if (head === "research_settings") {
+    const field = rest[0];
+    if (field === "panel") return input ? `Model panel '${input}' is not available` : "Model panel is not available";
+    if (field === "repo_ids") return /unknown/i.test(msg) ? "Unknown source selected" : "Research settings are not valid";
+    if (field === "evidence_scope") return "Evidence scope is not available";
+    if (field === "reasoning") return "Reasoning option is not available";
+    return "Research settings are not valid";
+  }
+  if (head === "name") {
+    if (tooLong) return max ? `Project name is too long (max ${max} characters)` : "Project name is too long";
+    if (missing) return "Project name is missing";
+    return "Project name is not valid";
+  }
+  if (head === "charter" || head === "insights") {
+    if (/too large/i.test(msg)) return "Project details are too large — shorten the draft";
+    return "Project details are not valid";
+  }
+  if (head === "mode") return "Research mode is not available";
+  if (head === "work_packages") {
+    if (rest.length === 0) return tooMany ? (max ? `Too many work packages (max ${max})` : "Too many work packages") : "Work packages are not valid";
+    const field = typeof rest[rest.length - 1] === "string" ? (rest[rest.length - 1] as string) : "";
+    if (field === "brief") return tooLong ? "Work package brief is too long" : "Work package brief is not valid";
+    if (field === "title") {
+      if (tooLong) return max ? `Work package title is too long (max ${max} characters)` : "Work package title is too long";
+      if (missing) return "Work package title is missing";
+      return "Work package title is not valid";
+    }
+    if (field === "lead") return tooLong ? (max ? `Work package lead name is too long (max ${max} characters)` : "Work package lead name is too long") : "Work package lead is not valid";
+    if (field === "due") return tooLong ? "Work package due date is too long" : "Work package due date is not valid";
+    if (field) return `Work package ${field.replace(/_/g, " ")} is not valid`;
+    return "Work package is not valid";
+  }
+  // Any other named field: humanise its last location segment instead of showing raw JSON.
+  const last = [...path].reverse().find((p): p is string => typeof p === "string");
+  if (!last) return null;
+  const label = pretty(last);
+  if (tooLong) return max ? `${label} is too long (max ${max} characters)` : `${label} is too long`;
+  if (missing) return `${label} is missing`;
+  if (type === "literal_error" || /input should be/i.test(msg)) return `${label} is not available`;
+  return `${label} is not valid`;
+}
+
+export function describe(detail: unknown, status: number): string {
   if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) return describeValidationErrors(detail) ?? "The request was not valid.";
   if (detail && typeof detail === "object") {
     const d = detail as { detail?: unknown; note?: string; error?: string };
     if (d.error === "forbidden" && typeof (d as { required_role?: string }).required_role === "string")
       return `You need the ${(d as { required_role: string }).required_role.replace("_", " ")} role or higher for this.`;
     if (d.error === "budget_exceeded") return "This project's monthly model-call budget is used up. Ask an admin to raise it.";
     if (typeof d.note === "string") return d.note;
-    if (Array.isArray(d.detail)) return "The request was not valid.";
+    if (Array.isArray(d.detail)) return describeValidationErrors(d.detail) ?? "The request was not valid.";
     if (d.detail != null) return describe(d.detail, status);
     if (typeof d.error === "string") return d.error;
   }

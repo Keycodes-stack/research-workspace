@@ -78,7 +78,10 @@ class ProjectCompleteIn(ProjectIn):
     @field_validator("charter", "insights")
     @classmethod
     def _bounded_charter(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        if value is not None and len(json.dumps(value, default=str)) > 40_000:
+        # 100_000, not 40_000: the wizard's own per-field limits allow a charter of ~52k, so a 40k cap
+        # rejected drafts the wizard itself produces; 100k gives headroom and the charter is stored
+        # as JSONB (no DB size limit).
+        if value is not None and len(json.dumps(value, default=str)) > 100_000:
             raise ValueError("charter is too large")
         return value
 

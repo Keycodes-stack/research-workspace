@@ -121,6 +121,18 @@ const REPOS: Repo[] = [
   },
 ];
 
+/** Ids the backend accepts in research_settings.repo_ids (services/ai/app/research_settings.py
+ *  REPO_IDS). Derived from the default repos above — the single source of truth, not a second copy.
+ *  User-added Knowledge Library entries get timestamp ids (`r${Date.now()}${i}`) that the backend
+ *  rejects with 422, so they must never be sent as research repos; they stay in the library store,
+ *  only the send is filtered. */
+export const KNOWN_REPO_IDS: readonly string[] = REPOS.map((r) => r.id);
+export const isKnownRepoId = (id: string): boolean => KNOWN_REPO_IDS.includes(id);
+/** Keep only backend-known repo ids, in order, de-duplicated. */
+export function filterKnownRepoIds(ids: readonly string[]): string[] {
+  return [...new Set(ids.filter(isKnownRepoId))];
+}
+
 const CONNECTORS: Connector[] = [
   { id: "patents", name: "Patents", desc: "USPTO, EPO, WIPO", connected: true },
   {
