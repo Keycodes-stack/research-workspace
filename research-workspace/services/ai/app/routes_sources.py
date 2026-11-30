@@ -15,7 +15,7 @@ from .ingest import store
 from .ingest.extraction import NoExtractableText, PdfError
 from .ingest.service import build_session_sources, ingest_pdf
 from .retrieval.http import make_client
-from .retrieval.models import DiscoveryQuery
+from .retrieval.models import DiscoveryQuery, Origin, Paper, normalize_doi
 from .retrieval.pipeline import discover
 
 MIN_SOURCES_TO_SKIP = 10
@@ -158,3 +158,151 @@ async def discover_and_ingest(
         "dropped": [{"title": p.title, "doi": p.doi, "reason": r} for p, r in found.dropped],
         "errors": found.errors,
     }
+
+
+def _norm_title(title: str) -> str:
+    """Titles dedupe case- and whitespace-insensitively ('Solid-State  Batteries' == 'solid-state batteries')."""
+    return " ".join(title.split()).casefold()
+
+
+class SelectedPaper(BaseModel):
+    """One paper as POST /discover returns it (the wizard's chosen papers). Only the fields stored on a
+    source are modelled; the rest (score, relevance, fulltext) is discovery metadata, not source data."""
+    doi: str | None = None
+    title: str = Field(min_length=1)
+    authors: list[str] = []
+    venue: str | None = None
+    year: int | None = None
+    cited_by_count: int = Field(default=0, ge=0)
+    abstract: str | None = None
+    source_url: str | None = None
+    pdf_url: str | None = None
+    origin: Origin = "openalex"
+
+
+class IngestSelectedRequest(BaseModel):
+    papers: list[SelectedPaper] = Field(min_length=1, max_length=100)
+
+
+@router.post("/sources/ingest-selected", dependencies=[Depends(project_with("researcher"))])
+async def ingest_selected(
+    project_id: UUID,
+    req: IngestSelectedRequest,
+    user: UUID = Depends(require_user),
+    pool=Depends(get_pool),
+    s3=Depends(get_s3),
+    embedder=Depends(get_embedder),
+    tokenizer=Depends(get_tokenizer),
+):
+    """Mode A (setup): ingest the papers the wizard chose pre-creation via POST /discover, so they become real
+    project sources the work packages can then attach via PUT /tasks/{id}/sources. Same pipeline as
+    /discover-and-ingest per paper (PDF if openly available, else the abstract; chunk + embed), shared via
+    build_session_sources, not duplicated. Duplicates (same DOI, or same title when there is no DOI) are
+    skipped and reported as already_known. A paper that cannot be ingested is reported in `skipped` with the
+    reason, and no empty source row is left behind for it."""
+    s = get_settings()
+    existing = await pool.fetch(
+        """SELECT s.id, s.doi, s.title, s.fulltext::text AS fulltext,
+                  (SELECT count(*) FROM chunks c WHERE c.source_id = s.id) AS n
+           FROM sources s WHERE s.project_id=$1""",
+        project_id,
+    )
+    pre_ids = {r["id"] for r in existing}
+    by_doi = {normalize_doi(r["doi"]): r for r in existing if normalize_doi(r["doi"])}
+    by_title = {_norm_title(r["title"]): r for r in existing}
+
+    outcomes: list[dict | None] = [None] * len(req.papers)
+    norm_dois: list[str | None] = [None] * len(req.papers)
+    alias_of: dict[int, int] = {}          # later request index -> first index with the same paper
+    seen_doi: dict[str, int] = {}
+    seen_title: dict[str, int] = {}
+    to_ingest: list[tuple[int, Paper]] = []  # (request index, paper)
+
+    async def _match(row: dict, i: int, paper: SelectedPaper) -> bool:
+        """A row already in this project: already_known if it holds text, else clear the way (failed + empty)
+        or report it (ingest still pending). Returns True when the paper is resolved here."""
+        if row["fulltext"] in ("full_text", "abstract_only"):
+            outcomes[i] = {"source_id": str(row["id"]), "title": paper.title, "doi": norm_dois[i],
+                           "status": "already_known"}
+            return True
+        if row["fulltext"] == "failed" and row["n"] == 0:
+            # Empty failed row: delete it so this paper can be ingested fresh (a retry, not a duplicate).
+            await pool.execute("DELETE FROM sources WHERE id=$1", row["id"])
+            return False
+        outcomes[i] = {"title": paper.title, "doi": norm_dois[i],
+                       "reason": "already in this project but its ingest is still pending; "
+                                 "try again once it finishes"}
+        return True
+
+    for i, p in enumerate(req.papers):
+        doi = normalize_doi(p.doi)
+        norm_dois[i] = doi
+        title = _norm_title(p.title)
+        if doi and doi in seen_doi:
+            alias_of[i] = seen_doi[doi]
+            continue
+        if title in seen_title:
+            alias_of[i] = seen_title[title]
+            continue
+        resolved = False
+        if doi and doi in by_doi:
+            resolved = await _match(by_doi[doi], i, p)
+        elif title in by_title:
+            resolved = await _match(by_title[title], i, p)
+        if resolved:
+            continue
+        if doi:
+            seen_doi[doi] = i
+        seen_title[title] = i
+        to_ingest.append((i, Paper(
+            title=p.title, doi=doi, authors=p.authors, venue=p.venue, year=p.year,
+            cited_by_count=p.cited_by_count, abstract=p.abstract, source_url=p.source_url,
+            pdf_url=p.pdf_url, origin=p.origin,
+        )))
+
+    if to_ingest:
+        async with make_client(s.contact_email) as client:
+            results = await build_session_sources(
+                pool, project_id, [p for _, p in to_ingest],
+                make_ingest_config(embedder, tokenizer),
+                client=client, max_pdf_bytes=s.max_pdf_mb * 1024 * 1024,
+                store_pdf=lambda key, data: s3.put_object(Bucket=s.s3_bucket, Key=key, Body=data),
+            )
+        for (i, _), r in zip(to_ingest, results):
+            paper = req.papers[i]
+            if r.note == "reused":
+                if r.fulltext == "failed":
+                    outcomes[i] = {"title": paper.title, "doi": norm_dois[i],
+                                   "reason": "already in this project but its previous ingest failed; "
+                                             "no usable text stored"}
+                else:
+                    outcomes[i] = {"source_id": str(r.source_id), "title": paper.title, "doi": norm_dois[i],
+                                   "status": "already_known"}
+            elif r.fulltext in ("full_text", "abstract_only"):
+                outcomes[i] = {"source_id": str(r.source_id), "title": paper.title, "doi": norm_dois[i],
+                               "status": "ingested"}
+            else:  # failed: never leave an empty source row behind for a paper this call created
+                if r.source_id not in pre_ids:
+                    await pool.execute("DELETE FROM sources WHERE id=$1", r.source_id)
+                outcomes[i] = {"title": paper.title, "doi": norm_dois[i],
+                               "reason": r.note or "ingest produced no usable text"}
+
+    # A repeated paper in one request shares the first occurrence's outcome.
+    for i, first in alias_of.items():
+        first_outcome = outcomes[first]
+        paper = req.papers[i]
+        if first_outcome is None:
+            outcomes[i] = {"title": paper.title, "doi": norm_dois[i], "reason": "duplicate of an earlier paper"}
+        elif "status" in first_outcome:
+            outcomes[i] = {"source_id": first_outcome["source_id"], "title": paper.title,
+                           "doi": norm_dois[i], "status": "already_known"}
+        else:
+            outcomes[i] = {"title": paper.title, "doi": norm_dois[i], "reason": first_outcome["reason"]}
+
+    sources = [o for o in outcomes if o is not None and "status" in o]
+    skipped = [o for o in outcomes if o is not None and "status" not in o]
+    await audit(pool, project_id, user, "source.ingest_selected", "project", project_id,
+                selected=len(req.papers), ingested=sum(1 for o in sources if o["status"] == "ingested"),
+                already_known=sum(1 for o in sources if o["status"] == "already_known"),
+                failed=len(skipped))
+    return {"sources": sources, "skipped": skipped}

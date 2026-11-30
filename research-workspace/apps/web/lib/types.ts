@@ -22,6 +22,23 @@ export interface SourceRow {
   id: string; title: string | null; doi: string | null; filename: string | null;
   origin: string; fulltext: string; year: number | null; page_count: number | null; chunks: number;
 }
+/** One paper returned by project-less discovery (POST /discover) for the new-project wizard. */
+export interface DiscoveredPaper {
+  title: string; doi: string | null; authors: string[]; venue: string | null;
+  year: number | null; cited_by_count: number; abstract: string | null;
+  source_url: string | null; pdf_url: string | null; origin: string;
+}
+export interface DiscoverStandaloneResult {
+  papers: DiscoveredPaper[];
+  dropped: { title: string; doi: string | null; reason: string }[];
+  stats: Record<string, unknown>;
+  errors: string[];
+}
+/** What POST /projects/{id}/sources/ingest-selected returns: ingested/known sources, and papers it could not ingest. */
+export interface IngestSelectedResult {
+  sources: { source_id: string; title: string; doi: string | null; status: string }[];
+  skipped: { title: string; doi: string | null; reason: string }[];
+}
 /** A research task. The work package fields come from its work_packages row (null for a task without one). */
 export interface TaskRow {
   id: string; title: string; brief: string | null; status: TaskStatus; created_at: string;
@@ -124,6 +141,20 @@ export interface SignalEvidence {
 }
 export interface SignalDetail extends Signal { status_reason: string | null; evidence: SignalEvidence[] }
 export interface ScanResult { created: number; already_known: number; skipped: { category: string; reason: string }[] }
+
+/** One AI-asked/answered question on the Canvas: from an Ask thread or a project chat. */
+export interface CanvasQuestion {
+  id: string; thread_id: string; title?: string | null; question: string; answer: string;
+  source: "ask" | "chat"; created_at: string;
+}
+/** One proposed document update on the Canvas. Nothing is written until the user approves it. */
+export interface CanvasProposal {
+  summary: string; target: string; section_title?: string | null; proposed_text: string; apply_mode: string;
+}
+/** What GET /tasks/{id}/canvas returns: the work package's questions and the project's signals. */
+export interface CanvasData { questions: CanvasQuestion[]; signals: Signal[]; }
+export interface CanvasRecommendations { proposals: CanvasProposal[]; reason?: string | null; }
+export type CanvasTrigger = { kind: "question" | "signal"; id: string };
 
 export interface ConceptRow { id: string; title: string; status: string; created_at: string; evidence: number }
 export interface ConceptEvidence {

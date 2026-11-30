@@ -10,7 +10,7 @@ import AssessmentCard from "@/components/v2/projects/AssessmentCard";
 import DictateButton from "@/components/v2/projects/DictateButton";
 import RemoveButton from "@/components/v2/ui/RemoveButton";
 import { api } from "@/lib/api";
-import type { Person } from "@/lib/types";
+import type { DiscoveredPaper, Person } from "@/lib/types";
 import {
   EMPTY_PROJECT_DRAFT,
   FIELD_LIMITS,
@@ -93,7 +93,7 @@ function nameFrom(prompt: string) {
 }
 
 function Stepper({ active, onSelect, completed }: { active: number; onSelect: (i: number) => void; completed: number[] }) {
-  return <ol aria-label="Project setup progress" className="grid grid-cols-5 gap-1 sm:gap-3">
+  return <ol aria-label="Project setup progress" className="grid grid-cols-6 gap-1 sm:gap-3">
     {PROJECT_SECTIONS.map((name, i) => {
       const done = completed.includes(i);
       return <li key={name} className="relative text-center">
@@ -200,6 +200,25 @@ export default function NewProjectFlow() {
   const [personError, setPersonError] = useState("");
   const [images, setImages] = useState<File[]>([]);
   const [uploadNote, setUploadNote] = useState("");
+  // Sources step (staged until the project exists: the ingest endpoint needs a project id).
+  const [sourceQuery, setSourceQuery] = useState("");
+  const sourceQuerySeeded = useRef(false);
+  const [discovered, setDiscovered] = useState<DiscoveredPaper[]>([]);
+  const [selectedSources, setSelectedSources] = useState<DiscoveredPaper[]>([]);
+  const [sourceSearching, setSourceSearching] = useState(false);
+  const [sourceError, setSourceError] = useState("");
+  const [sourcesSkipped, setSourcesSkipped] = useState(false);
+  const [sourceAttachError, setSourceAttachError] = useState("");
+  const [sourceScope, setSourceScope] = useState<"all" | "selected">("all");
+  const [sourceWpIndexes, setSourceWpIndexes] = useState<number[]>([]);
+  // Prefill the source search with the project idea / draft title the first time setup opens.
+  useEffect(() => {
+    if (phase === "setup" && !sourceQuerySeeded.current) {
+      sourceQuerySeeded.current = true;
+      setSourceQuery(draft.name || draft.objective || prompt);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
 
   // The last assistant request, kept so "Try again" can send exactly the same request.
   const lastIntake = useRef<{ mode: "start" | "answer" | "finish" | "edit"; text: string; history: ChatMessage[]; current: ProjectDraft; round: number } | null>(null);
@@ -333,8 +352,29 @@ export default function NewProjectFlow() {
     }
   };
 
+  /** Sources step: search scholarly papers for the project idea, before any project exists. */
+  const sourceKey = (p: DiscoveredPaper) => p.doi || p.title;
+  const searchSources = async () => {
+    const q = sourceQuery.trim() || draft.name || draft.objective;
+    if (!q) return;
+    setSourceSearching(true); setSourceError("");
+    try {
+      const res = await api.discoverStandalone(q, { top_n: 8 });
+      setDiscovered(res.papers ?? []);
+      if (!res.papers?.length) setSourceError("No papers found for that question. Try different words.");
+    } catch (e) {
+      setSourceError(e instanceof Error ? e.message : "Source search failed.");
+    } finally { setSourceSearching(false); }
+  };
+  const toggleSource = (paper: DiscoveredPaper) => {
+    setSourcesSkipped(false);
+    setSelectedSources((old) => old.some((x) => sourceKey(x) === sourceKey(paper))
+      ? old.filter((x) => sourceKey(x) !== sourceKey(paper)) : [...old, paper]);
+  };
+  const skipSources = () => { setSelectedSources([]); setSourcesSkipped(true); };
+
   const create = async () => {
-    setBusy(true); setSaveError(""); setInsightsMissing(false);
+    setBusy(true); setSaveError(""); setSourceAttachError(""); setInsightsMissing(false);
     const meta = {
       type: draft.type, objective: draft.objective, priority: draft.priority, lead: draft.lead, sponsor: draft.sponsor,
       governance: draft.governance, start: draft.start, target: draft.target, background: draft.background,
@@ -356,6 +396,23 @@ export default function NewProjectFlow() {
       const failed = results.filter((r) => r.status === "rejected").length;
       const added = uploads.length;
       setUploadNote(failed ? `${failed} file(s) could not be added to the project.` : added ? `${added} file(s) added to the project.` : "");
+      // Sources are staged until now: ingest the chosen papers, then attach them to the chosen
+      // work packages. A failure here never blocks the project — it is shown as a warning instead.
+      // Work packages come back in the same order as the draft's named workstreams.
+      if (selectedSources.length > 0 && !sourcesSkipped) {
+        try {
+          const ingested = await api.ingestSelected(project.id, selectedSources);
+          const sourceIds = (ingested?.sources ?? []).map((s) => s.source_id).filter(Boolean);
+          if (!sourceIds.length) throw new Error("No sources were saved.");
+          const targets = sourceScope === "selected" && sourceWpIndexes.length
+            ? (project.work_packages ?? []).filter((_, i) => sourceWpIndexes.includes(i))
+            : (project.work_packages ?? []);
+          const attaches = await Promise.allSettled(targets.map((t) => api.setTaskSources(t.id, sourceIds)));
+          if (!targets.length || attaches.some((r) => r.status === "rejected")) throw new Error("Attach failed.");
+        } catch {
+          setSourceAttachError("Sources could not be attached — add them later from the work package");
+        }
+      }
       setCreatedId(project.id); setPhase("created"); await reload();
       // The AI assessment is prepared after the save and stored on the project; it appears on the overview when ready.
       void prepareAssessment(project.id);
@@ -499,16 +556,53 @@ export default function NewProjectFlow() {
       {selectField("data_location", "Data handling region", SPEC_OPTIONS.data_location)}{selectField("retention", "Retention requirement", SPEC_OPTIONS.retention)}
       <Field label="External partner evidence ingestion"><label className="flex items-center gap-3 rounded-[10px] border border-[#EDEDF0] bg-white px-3 py-2.5 text-sm text-[#344054]"><input type="checkbox" role="switch" checked={draft.external_partner_ingestion} onChange={(e) => update("external_partner_ingestion", e.target.checked)} />Allow external partners to submit evidence</label></Field>
     </div>;
-    return <div className="flex flex-col gap-5">
+    if (at === 4) return <div className="flex flex-col gap-5">
       <div className="rounded-[14px] bg-[#F8FAFC] p-4"><h3 className="font-semibold text-[#101D37]">{draft.name || "Untitled project"}</h3><p className="mt-1 text-sm text-[#667085]">{draft.objective || "Add a business objective in Charter."}</p><div className="mt-3 flex flex-wrap gap-2 text-xs">{[draft.type, draft.priority, draft.governance, draft.mode === "open_discovery" ? "Open discovery" : "Closed repository"].map((x) => <span key={x} className="rounded-full border border-[#EDEDF0] bg-white px-2.5 py-1 text-[#475467]">{x}</span>)}</div></div>
       <div className="grid gap-4 md:grid-cols-2"><div><h3 className="mb-2 font-semibold">Organization</h3><p className="text-sm text-[#667085]">Sponsor: {draft.sponsor || "Not assigned"}<br />Lead: {draft.lead || "Not assigned"}<br />Departments: {draft.departments.join(", ") || "Not selected"}</p></div><div><h3 className="mb-2 font-semibold">Delivery</h3><p className="text-sm text-[#667085]">{draft.workstreams.length} workstreams · {draft.gates.length} gates · {draft.risks.length} risks</p><ul className="mt-1 list-inside list-disc text-sm text-[#667085]">{draft.workstreams.map((w, i) => <li key={i}>{w.name || "Unnamed workstream"} → {w.output || "Output to define"}</li>)}</ul></div></div>
       <div className="rounded-[14px] border border-[#EDEDF0] bg-white p-4"><h3 className="mb-1 font-semibold text-[#101D37]">Access permissions preview</h3><p className="mb-3 text-xs text-[#667085]">Generated from the charter above. People named in the charter receive access when they have an account.</p><dl className="grid gap-3 sm:grid-cols-2">{([["Visibility", draft.visibility], ["Information classification", draft.classification], ["Who can edit the plan", draft.plan_editing], ["Who manages access", draft.manage_access], ["Research approvals", draft.approvals], ["Change authorization", draft.change_authority], ["External partners can submit evidence", draft.external_partner_ingestion ? "Yes" : "No"], ["Sponsor and project lead", [draft.sponsor, draft.lead].filter(Boolean).join(" and ") || "Not assigned"]] as [string, string][]).map(([label, value]) => <div key={label}><dt className="text-xs font-medium text-[#667085]">{label}</dt><dd className="text-sm text-[#344054]">{value || "Not set"}</dd></div>)}</dl></div>
       <div className="rounded-[12px] border border-[#F79009]/30 bg-[#FFFAEB] p-3 text-sm text-[#7A2E0E]">AI suggestions are drafts. Confirm names, dates, owners, budgets, risks, approvals, and regulatory controls before creating the project.</div>
       {!ready && <div className="rounded-[12px] border border-[#FDA29B] bg-[#FEF3F2] p-3 text-sm text-[#B42318]"><p className="font-semibold">Complete these items before creating:</p><ul className="mt-1 list-inside list-disc">{missing.map((item) => <li key={item}><button type="button" onClick={() => jumpTo(item)} className="text-left font-medium underline underline-offset-2">{item}</button></li>)}</ul></div>}
     </div>;
+    // Sources: optional, staged in state until the project exists. Skipping is always allowed.
+    const namedWorkstreams = draft.workstreams.map((w, i) => ({ w, i })).filter(({ w }) => w.name.trim());
+    return <div className="flex flex-col gap-4">
+      <p className="text-sm text-[#667085]">Search scholarly sources for this project and attach the ones you want to its work packages. This step is optional — you can skip it and add sources later from a work package.</p>
+      <div className="flex flex-wrap gap-2">
+        <input aria-label="Search for sources" className={`${inputClass} min-w-0 flex-1`} value={sourceQuery}
+          placeholder="What should the sources be about?"
+          onChange={(e) => { setSourceQuery(e.target.value); setSourcesSkipped(false); }}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void searchSources(); } }} />
+        <button type="button" onClick={() => void searchSources()} disabled={sourceSearching || !(sourceQuery.trim() || draft.name || draft.objective)}
+          className="rounded-[10px] bg-blue px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{sourceSearching ? "Searching…" : "Search sources"}</button>
+        <button type="button" onClick={skipSources} className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2.5 text-sm font-medium text-[#344054]">Skip — no sources yet</button>
+      </div>
+      {sourcesSkipped && <p role="status" className="text-sm text-[#667085]">Skipped — no sources will be attached. You can add them later from a work package.</p>}
+      {sourceError && <p role="alert" className="text-sm text-[#B42318]">{sourceError}</p>}
+      {selectedSources.length > 0 && <p role="status" className="text-sm font-medium text-[#101D37]">{selectedSources.length} source{selectedSources.length === 1 ? "" : "s"} selected</p>}
+      {discovered.length > 0 && <ul className="flex flex-col gap-2">
+        {discovered.map((paper) => {
+          const key = sourceKey(paper);
+          const checked = selectedSources.some((x) => sourceKey(x) === key);
+          return <li key={key}><label className={`flex items-start gap-3 rounded-[10px] border p-3 text-sm ${checked ? "border-blue bg-blue/[0.04]" : "border-[#EDEDF0] bg-white"}`}>
+            <input type="checkbox" checked={checked} onChange={() => toggleSource(paper)} className="mt-0.5" />
+            <span><span className="font-medium text-[#101D37]">{paper.title}</span>
+              <span className="mt-0.5 block text-xs text-[#667085]">{[paper.venue, paper.year].filter(Boolean).join(" · ") || "Source"}{paper.doi ? ` · DOI ${paper.doi}` : ""}</span>
+            </span>
+          </label></li>;
+        })}
+      </ul>}
+      {selectedSources.length > 0 && <fieldset className="flex flex-col gap-2 rounded-[12px] border border-[#EDEDF0] p-3">
+        <legend className="text-sm font-medium text-[#101D37]">Attach selected sources to</legend>
+        <label className="flex items-center gap-2 text-sm text-[#344054]"><input type="radio" name="source-scope" checked={sourceScope === "all"} onChange={() => setSourceScope("all")} />All work packages</label>
+        <label className="flex items-center gap-2 text-sm text-[#344054]"><input type="radio" name="source-scope" checked={sourceScope === "selected"} onChange={() => setSourceScope("selected")} />Only selected work packages</label>
+        {sourceScope === "selected" && (namedWorkstreams.length ? <div className="ml-6 flex flex-col gap-1.5">
+          {namedWorkstreams.map(({ w, i }) => <label key={i} className="flex items-center gap-2 text-sm text-[#344054]"><input type="checkbox" checked={sourceWpIndexes.includes(i)} onChange={(e) => setSourceWpIndexes((old) => e.target.checked ? [...old, i] : old.filter((x) => x !== i))} />{w.name}</label>)}
+        </div> : <p className="ml-6 text-xs text-[#667085]">No workstreams yet — sources will attach to all work packages created.</p>)}
+      </fieldset>}
+    </div>;
   };
 
-  if (phase === "created") return <div className="flex min-h-dvh min-w-0 flex-1"><ProjectsPanel /><div className="flex min-w-0 flex-1 flex-col"><TopBar current="Project successfully initialized" trail={[{ label: "Projects", href: `${V2}/projects` }]} /><main className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-8 sm:px-6 lg:px-10"><div className="flex flex-col items-center text-center"><span className="mb-4 flex size-14 items-center justify-center rounded-full bg-[#ECFDF3] text-2xl text-[#039855]">✓</span><h1 className="text-2xl font-semibold text-[#101D37]">Project successfully initialized!</h1><p role="status" className="mt-2 text-sm text-[#667085]">Opening the project…{uploadNote ? ` ${uploadNote}` : ""}</p><p className="mt-2 max-w-xl text-sm text-[#667085]">{draft.name} is saved with {draft.workstreams.length} draft research package{draft.workstreams.length === 1 ? "" : "s"}. Select sources and approve each package before asking research questions.</p></div>{insights && <AssessmentCard insights={insights} />}{!insights && insightsMissing && <p role="status" className="rounded-[12px] border border-[#EDEDF0] bg-white p-4 text-center text-sm text-[#667085]">The AI assessment could not be generated, so the project was saved without one. Your charter is complete.</p>}<div className="flex justify-center gap-3"><Link href={`${V2}/projects/${createdId}`} className="rounded-[10px] bg-blue px-4 py-2.5 text-sm font-semibold text-white">Open project</Link><Link href={`${V2}/projects`} className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2.5 text-sm font-medium text-[#344054]">Go to Projects</Link>{createdId && <span className="self-center text-xs text-[#667085]">ID {createdId.slice(0, 8)}</span>}</div></main></div></div>;
+  if (phase === "created") return <div className="flex min-h-dvh min-w-0 flex-1"><ProjectsPanel /><div className="flex min-w-0 flex-1 flex-col"><TopBar current="Project successfully initialized" trail={[{ label: "Projects", href: `${V2}/projects` }]} /><main className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-8 sm:px-6 lg:px-10"><div className="flex flex-col items-center text-center"><span className="mb-4 flex size-14 items-center justify-center rounded-full bg-[#ECFDF3] text-2xl text-[#039855]">✓</span><h1 className="text-2xl font-semibold text-[#101D37]">Project successfully initialized!</h1><p role="status" className="mt-2 text-sm text-[#667085]">Opening the project…{uploadNote ? ` ${uploadNote}` : ""}</p><p className="mt-2 max-w-xl text-sm text-[#667085]">{draft.name} is saved with {draft.workstreams.length} draft research package{draft.workstreams.length === 1 ? "" : "s"}. Select sources and approve each package before asking research questions.</p>{sourceAttachError && <p role="alert" className="mt-2 max-w-xl rounded-[12px] border border-[#F79009]/30 bg-[#FFFAEB] p-3 text-sm text-[#7A2E0E]">{sourceAttachError}</p>}</div>{insights && <AssessmentCard insights={insights} />}{!insights && insightsMissing && <p role="status" className="rounded-[12px] border border-[#EDEDF0] bg-white p-4 text-center text-sm text-[#667085]">The AI assessment could not be generated, so the project was saved without one. Your charter is complete.</p>}<div className="flex justify-center gap-3"><Link href={`${V2}/projects/${createdId}`} className="rounded-[10px] bg-blue px-4 py-2.5 text-sm font-semibold text-white">Open project</Link><Link href={`${V2}/projects`} className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2.5 text-sm font-medium text-[#344054]">Go to Projects</Link>{createdId && <span className="self-center text-xs text-[#667085]">ID {createdId.slice(0, 8)}</span>}</div></main></div></div>;
 
   return <div className="flex min-w-0 flex-1"><ProjectsPanel newLabel="New Project" /><div className="flex min-w-0 flex-1 flex-col"><TopBar current="New Project" trail={[{ label: "Projects", href: `${V2}/projects` }]} />
     <main className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-8 sm:px-6 lg:px-10">
@@ -523,7 +617,7 @@ export default function NewProjectFlow() {
 
       {(phase === "chat" || phase === "setup") && <section className="flex flex-col gap-4 rounded-[20px] border border-[#EDEDF0] bg-white p-5 sm:p-7"><div><h2 className="font-semibold text-[#101D37]">Project setup assistant</h2><p className="text-xs text-[#667085]">It uses the configured research model. Suggestions stay editable until you create the project.</p></div><div className="flex max-h-[360px] flex-col gap-3 overflow-y-auto">{messages.map((m, i) => <div key={i} className={`max-w-[90%] whitespace-pre-line rounded-[16px] px-4 py-3 text-sm ${m.from === "user" ? "ml-auto bg-[#E8EEFC] text-[#101D37]" : "border border-[#EDEDF0] bg-white text-[#344054]"}`}>{m.text}</div>)}{busy && <div role="status" className="flex items-center gap-2 text-sm text-[#667085]"><span className="size-2 animate-pulse rounded-full bg-blue" />Thinking through your project…</div>}</div>{error && <div role="alert" className="flex flex-col gap-1 rounded-[12px] border border-[#FDA29B] bg-[#FEF3F2] p-3 text-sm text-[#B42318]"><p className="font-semibold">The setup assistant did not answer.</p><p>{error}</p><p className="text-xs text-[#B42318]/80">Your draft is kept. You can retry, or fill the sections yourself.</p></div>}{phase === "chat" && questions.length > 0 && <QuestionCard questions={questions} onAnswer={answerQuestions} onSkip={skipQuestions} busy={busy} />}{phase === "chat" && !busy && questions.length === 0 && <div className="flex flex-wrap justify-between gap-3"><button type="button" onClick={() => { setPhase("setup"); setSection(0); }} className="rounded-[10px] bg-blue px-4 py-2.5 text-sm font-semibold text-white">Review suggested charter →</button>{error && lastIntake.current && <button type="button" onClick={() => { const r = lastIntake.current; if (r) void runIntake(r.mode, r.text, r.history, r.current, r.round); }} className="rounded-[10px] bg-blue px-4 py-2.5 text-sm font-semibold text-white">Try again</button>}{error && <button type="button" onClick={() => { setPhase("setup"); setSection(0); }} className="rounded-[10px] border border-[#EDEDF0] px-4 py-2.5 text-sm font-medium">Continue manually</button>}</div>}</section>}
 
-      {phase === "setup" && <><section className="flex flex-col gap-5"><Stepper active={section} onSelect={setSection} completed={Array.from({ length: 5 }, (_, i) => i).filter((i) => i < section)} /><div className="mb-5 mt-1 flex flex-wrap items-center justify-between gap-2"><p className="text-sm text-[#667085]">Review and edit every suggestion before you continue.</p></div>{PROJECT_SECTIONS.map((name, i) => (
+      {phase === "setup" && <><section className="flex flex-col gap-5"><Stepper active={section} onSelect={setSection} completed={Array.from({ length: PROJECT_SECTIONS.length }, (_, i) => i).filter((i) => i < section)} /><div className="mb-5 mt-1 flex flex-wrap items-center justify-between gap-2"><p className="text-sm text-[#667085]">Review and edit every suggestion before you continue.</p></div>{PROJECT_SECTIONS.map((name, i) => (
         <section key={name} id={`project-section-${i}`} className="flex flex-col gap-4 rounded-[20px] border border-[#EDEDF0] bg-white p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="flex items-center gap-3 text-lg font-semibold text-[#101D37]"><span className="flex size-8 items-center justify-center rounded-full bg-blue/[0.08] text-sm font-semibold text-blue">{i + 1}</span>{name}</h2>

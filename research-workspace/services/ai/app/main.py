@@ -15,6 +15,7 @@ from .routes_concepts import router as concepts_router
 from .routes_discovery import router as discovery_router
 from .routes_export import router as export_router
 from .routes_pipeline import router as pipeline_router
+from .routes_canvas import router as canvas_router
 from .routes_signals import router as signals_router
 from .routes_sources import router as sources_router
 from .routes_tasks import router as tasks_router
@@ -55,6 +56,7 @@ app.include_router(roles_router)
 app.include_router(chats_router)
 app.include_router(export_router)
 app.include_router(signals_router)
+app.include_router(canvas_router)
 app.include_router(concepts_router)
 app.include_router(pipeline_router)
 app.include_router(admin_router)

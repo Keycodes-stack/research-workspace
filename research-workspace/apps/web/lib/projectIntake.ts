@@ -115,7 +115,7 @@ export const EMPTY_PROJECT_DRAFT: ProjectDraft = {
   data_location: "APAC (Singapore)", retention: "5 Years", external_partner_ingestion: false,
 };
 
-export const PROJECT_SECTIONS = ["Charter", "Organization", "Delivery", "Controls", "Review"] as const;
+export const PROJECT_SECTIONS = ["Charter", "Organization", "Delivery", "Controls", "Review", "Sources"] as const;
 export type ProjectQuestion = {
   header: string;
   question: string;

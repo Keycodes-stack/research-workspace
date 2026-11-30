@@ -1,5 +1,5 @@
 import type {
-  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole,
+  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, DiscoveredPaper, DiscoverStandaloneResult, IngestSelectedResult, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole, CanvasData, CanvasProposal, CanvasRecommendations, CanvasTrigger,
 } from "./types";
 import type { IntakeResponse, ProjectDraft, ProjectInsights } from "./projectIntake";
 
@@ -240,6 +240,15 @@ export const api = {
   discover: (pid: string, question: string, topN = 20, force = false) =>
     call<{ sources: { title?: string; status?: string }[]; dropped: unknown[]; errors: string[]; skipped?: boolean; existing_sources?: number; reason?: string }>(
       `/projects/${pid}/discover-and-ingest`, json({ question, top_n: topN, force })),
+  /** Project-less discovery for the new-project wizard: searches scholarly sources before a project exists. */
+  discoverStandalone: (question: string, opts?: { required_terms?: string[]; exclude_terms?: string[]; from_year?: number; top_n?: number }) =>
+    call<DiscoverStandaloneResult>("/discover", json({
+      question, required_terms: opts?.required_terms ?? [], exclude_terms: opts?.exclude_terms ?? [],
+      from_year: opts?.from_year ?? null, top_n: opts?.top_n ?? 8,
+    })),
+  /** Ingest papers picked in the wizard into a project that now exists. Returns the ingested sources. */
+  ingestSelected: (projectId: string, papers: DiscoveredPaper[]) =>
+    call<IngestSelectedResult>(`/projects/${projectId}/sources/ingest-selected`, json({ papers })),
   tasks: (pid: string) => call<{ tasks: TaskRow[] }>(`/projects/${pid}/tasks`).then((r) => r.tasks),
   /** Add one work package to a project (its code, research task, Workspace document and evidence research). */
   createWorkPackage: (pid: string, body: { title: string; brief?: string; lead?: string; due?: string }) =>
@@ -313,6 +322,15 @@ export const api = {
   signal: (id: string) => call<SignalDetail>(`/signals/${id}`),
   signalAction: (id: string, action: "dismiss" | "promote" | "restore" | "merge", body?: unknown) =>
     call<{ status: string }>(`/signals/${id}/${action}`, { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) }),
+  /** Canvas view for one work package: the AI-asked/answered questions and the project's signals. */
+  canvas: (taskId: string) => call<CanvasData>(`/tasks/${taskId}/canvas`),
+  /** Propose document updates from one question or signal. Writes nothing. */
+  canvasRecommendations: (taskId: string, trigger: CanvasTrigger, instruction?: string) =>
+    call<CanvasRecommendations>(`/tasks/${taskId}/canvas/recommendations`,
+      json({ trigger, instruction: instruction ?? null })),
+  /** Apply one approved proposal to the work package document, at the given base version. */
+  canvasApply: (taskId: string, proposal: CanvasProposal, base_version: number) =>
+    call<{ task_id: string; version: number }>(`/tasks/${taskId}/canvas/apply`, json({ proposal, base_version })),
   concepts: (pid: string) => call<{ concepts: ConceptRow[] }>(`/projects/${pid}/concepts`).then((r) => r.concepts),
   createConcept: (pid: string, title: string, signal_ids: string[]) =>
     call<{ id: string }>(`/projects/${pid}/concepts`, json({ title, signal_ids })),

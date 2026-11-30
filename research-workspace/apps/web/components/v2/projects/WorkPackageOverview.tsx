@@ -181,6 +181,7 @@ export default function WorkPackageOverview({ projectId, taskId }: { projectId: 
             </div>
             <div className="flex flex-col items-end gap-1">
               <div className="flex flex-wrap gap-2">
+                <Link href={`${V2}/projects/${projectId}/work-packages/${taskId}/canvas`} className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2.5 text-sm font-semibold text-[#101D37]">Canvas</Link>
                 <Link href={`${V2}/projects/${projectId}/workspace/${taskId}`} className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2.5 text-sm font-semibold text-[#101D37]">Open workspace</Link>
                 <button type="button" onClick={download} className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2.5 text-sm font-semibold text-[#101D37]">Download Word document</button>
               </div>
