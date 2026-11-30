@@ -10,7 +10,10 @@ import AssessmentCard from "@/components/v2/projects/AssessmentCard";
 import DictateButton from "@/components/v2/projects/DictateButton";
 import RemoveButton from "@/components/v2/ui/RemoveButton";
 import { api } from "@/lib/api";
-import type { DiscoveredPaper, Person } from "@/lib/types";
+import type { DiscoveredPaper, EvidenceScope, Person } from "@/lib/types";
+import { ModelsPicker, ReasoningPicker, SourcesPicker } from "@/components/v2/knowledge/ResearchPickers";
+import { useKnowledge } from "@/lib/v2/design/knowledge";
+import { DEFAULT_PANEL } from "@/lib/v2/design/ai/models";
 import {
   EMPTY_PROJECT_DRAFT,
   FIELD_LIMITS,
@@ -227,12 +230,42 @@ export default function NewProjectFlow() {
   const [sourceAttachError, setSourceAttachError] = useState("");
   const [sourceScope, setSourceScope] = useState<"all" | "selected">("all");
   const [sourceWpIndexes, setSourceWpIndexes] = useState<number[]>([]);
+  // Research settings for this project, staged here until creation (the backend stores them on the project).
+  // Seeded from the browser's Knowledge Library defaults; the scope flips to uploads-only for a closed
+  // repository when setup opens (see the seeding effect below).
+  const knowledge = useKnowledge();
+  const [evidenceScope, setEvidenceScope] = useState<EvidenceScope>("both");
+  const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>(() =>
+    knowledge.repos.filter((r) => r.active).map((r) => r.id));
+  const [modelPanel, setModelPanel] = useState<string>(DEFAULT_PANEL);
+  const [reasoning, setReasoning] = useState<string>(() => knowledge.reasoning);
+  /** The pickers, shared by the prompt phase and the Sources step, bound to the wizard state above. */
+  const researchPickers = (
+    <div className="flex flex-wrap items-center gap-2" aria-label="Research settings">
+      <SourcesPicker
+        scope={evidenceScope}
+        onScopeChange={setEvidenceScope}
+        repos={knowledge.repos.map((r) => ({ ...r, active: selectedRepoIds.includes(r.id) }))}
+        onReposChange={(repos) => setSelectedRepoIds(repos.filter((r) => r.active).map((r) => r.id))}
+      />
+      <div className="flex items-center gap-0.5">
+        <ModelsPicker panel={modelPanel} onPanelChange={setModelPanel} />
+        <ReasoningPicker reasoning={reasoning} onReasoningChange={setReasoning} />
+      </div>
+    </div>
+  );
   // Prefill the source search with the project idea / charter objective the first time setup opens.
   // The name is only a last resort: it is a truncation of the idea, not the topic (see defaultSourceQuery).
+  // A closed repository uses uploads only, so the evidence scope is seeded that way on entering setup.
+  const researchSeeded = useRef(false);
   useEffect(() => {
     if (phase === "setup" && !sourceQuerySeeded.current) {
       sourceQuerySeeded.current = true;
       setSourceQuery(defaultSourceQuery(draft, prompt));
+    }
+    if (phase === "setup" && !researchSeeded.current) {
+      researchSeeded.current = true;
+      if (draft.mode === "closed_repository") setEvidenceScope("uploads");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
@@ -246,7 +279,9 @@ export default function NewProjectFlow() {
     try {
       const response: IntakeResponse = await api.projectIntake({ mode, text, draft: current, asked, history: history.slice(-10), round: currentRound });
       // A field the user filled or edited (has a value and is no longer AI-tagged) is never overwritten by the AI.
-      const userFilled = Object.keys(current).filter((k) => !isBlankValue((current as unknown as Record<string, unknown>)[k]) && !suggested.includes(k));
+      // Exception: mode — its default ("open_discovery") is not a user choice, so the AI may set it to
+      // "closed_repository"; the user reviews the mode in the Review step before creating.
+      const userFilled = Object.keys(current).filter((k) => k !== "mode" && !isBlankValue((current as unknown as Record<string, unknown>)[k]) && !suggested.includes(k));
       const { suggestedKeys } = applyIntakePatch(current, response.patch, userFilled);
       setDraft((old) => applyIntakePatch(old, response.patch, userFilled).draft);
       setSuggested((old) => [...new Set([...old, ...suggestedKeys])]);
@@ -374,6 +409,8 @@ export default function NewProjectFlow() {
   /** Sources step: search scholarly papers for the project idea, before any project exists. */
   const sourceKey = (p: DiscoveredPaper) => p.doi || p.title;
   const searchSources = async () => {
+    // Uploads-only projects never search online.
+    if (evidenceScope === "uploads") return;
     const q = sourceQuery.trim() || defaultSourceQuery(draft, prompt);
     if (!q) return;
     setSourceSearching(true); setSourceError("");
@@ -415,25 +452,44 @@ export default function NewProjectFlow() {
     try {
       // The project is saved straight away; nothing here waits for the AI.
       // intake_qa travels in the declared body type; the server stores it as the setup thread.
-      const completeBody = { name: draft.name, mode: draft.mode, meta, charter: draft, work_packages, intake_qa: intakeQa };
+      const completeBody = {
+        name: draft.name, mode: draft.mode, meta, charter: draft, work_packages, intake_qa: intakeQa,
+        research_settings: { evidence_scope: evidenceScope, repo_ids: selectedRepoIds, panel: modelPanel, reasoning },
+      };
       const project = await api.createProjectComplete(completeBody);
       const uploads = [...pdfs.map((file) => api.upload(project.id, file)), ...images.map((file) => api.uploadProjectAttachment(project.id, file))];
       const results = await Promise.allSettled(uploads);
       const failed = results.filter((r) => r.status === "rejected").length;
       const added = uploads.length;
       setUploadNote(failed ? `${failed} file(s) could not be added to the project.` : added ? `${added} file(s) added to the project.` : "");
+      // Uploaded PDFs become real sources on upload: keep their source_ids so they can scope the work
+      // packages below (previously they were discarded). Images are display attachments only.
+      const uploadedSourceIds = results.slice(0, pdfs.length)
+        .filter((r): r is PromiseFulfilledResult<{ source_id: string }> => r.status === "fulfilled")
+        .map((r) => (r.value && typeof r.value === "object" ? r.value.source_id : ""))
+        .filter(Boolean);
       // Sources are staged until now: ingest the chosen papers, then attach them to the chosen
       // work packages. A failure here never blocks the project — it is shown as a warning instead.
       // Work packages come back in the same order as the draft's named workstreams.
-      if (selectedSources.length > 0 && !sourcesSkipped) {
+      // Uploads-only projects skip the online ingest (there is nothing to ingest).
+      let ingestedSourceIds: string[] = [];
+      if (selectedSources.length > 0 && !sourcesSkipped && evidenceScope !== "uploads") {
         try {
           const ingested = await api.ingestSelected(project.id, selectedSources);
-          const sourceIds = (ingested?.sources ?? []).map((s) => s.source_id).filter(Boolean);
-          if (!sourceIds.length) throw new Error("No sources were saved.");
+          ingestedSourceIds = (ingested?.sources ?? []).map((s) => s.source_id).filter(Boolean);
+          if (!ingestedSourceIds.length) throw new Error("No sources were saved.");
+        } catch {
+          // Uploaded PDFs may still attach below; only warn when nothing at all will attach.
+          if (!uploadedSourceIds.length) setSourceAttachError("Sources could not be attached — add them later from the work package");
+        }
+      }
+      const allSourceIds = [...ingestedSourceIds, ...uploadedSourceIds];
+      if (allSourceIds.length > 0) {
+        try {
           const targets = sourceScope === "selected" && sourceWpIndexes.length
             ? (project.work_packages ?? []).filter((_, i) => sourceWpIndexes.includes(i))
             : (project.work_packages ?? []);
-          const attaches = await Promise.allSettled(targets.map((t) => api.setTaskSources(t.id, sourceIds)));
+          const attaches = await Promise.allSettled(targets.map((t) => api.setTaskSources(t.id, allSourceIds)));
           if (!targets.length || attaches.some((r) => r.status === "rejected")) throw new Error("Attach failed.");
         } catch {
           setSourceAttachError("Sources could not be attached — add them later from the work package");
@@ -593,12 +649,15 @@ export default function NewProjectFlow() {
     const namedWorkstreams = draft.workstreams.map((w, i) => ({ w, i })).filter(({ w }) => w.name.trim());
     return <div className="flex flex-col gap-4">
       <p className="text-sm text-[#667085]">Search scholarly sources for this project and attach the ones you want to its work packages. This step is optional — you can skip it and add sources later from a work package.</p>
+      {researchPickers}
+      {evidenceScope === "uploads" && <p role="status" className="text-sm text-[#667085]">Online search is off for this project — uploads only. The sources below come from the files you attached.</p>}
       <div className="flex flex-wrap gap-2">
         <input aria-label="Search for sources" className={`${inputClass} min-w-0 flex-1`} value={sourceQuery}
           placeholder="What should the sources be about?"
+          disabled={evidenceScope === "uploads"}
           onChange={(e) => { setSourceQuery(e.target.value); setSourcesSkipped(false); }}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void searchSources(); } }} />
-        <button type="button" onClick={() => void searchSources()} disabled={sourceSearching || !((sourceQuery.trim() || defaultSourceQuery(draft, prompt)))}
+        <button type="button" onClick={() => void searchSources()} disabled={sourceSearching || evidenceScope === "uploads" || !((sourceQuery.trim() || defaultSourceQuery(draft, prompt)))}
           className="rounded-[10px] bg-blue px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{sourceSearching ? "Searching…" : "Search sources"}</button>
         <button type="button" onClick={skipSources} className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2.5 text-sm font-medium text-[#344054]">Skip — no sources yet</button>
       </div>
@@ -640,6 +699,7 @@ export default function NewProjectFlow() {
           <label aria-label="Attach image" title="Attach image" className="flex size-16 cursor-pointer items-center justify-center rounded-[14px] border border-[#EDEDF0] bg-white text-[#344054] hover:border-blue"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="2" /><path d="m21 16-5-5-8 8" /></svg><input type="file" accept="image/*" multiple className="sr-only" onChange={(e) => addFiles(e, "image")} /></label><label aria-label="Attach PDF" title="Attach PDF" className="flex size-16 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-[14px] border border-[#EDEDF0] bg-white text-[#344054] hover:border-blue"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></svg><span className="text-[10px] font-semibold">PDF</span><input type="file" accept="application/pdf,.pdf" multiple className="sr-only" onChange={(e) => addFiles(e, "pdf")} /></label>
           <span className="text-xs text-[#667085]">PDFs and images are added to the project when it is created.</span>
         </div>
+        <div className="mt-3">{researchPickers}</div>
         {files.length > 0 && <ul className="mt-2 flex flex-wrap gap-2">{files.map((name) => <li key={name} className="flex items-center gap-1.5 rounded-full border border-[#EDEDF0] bg-[#F8FAFC] px-3 py-1 text-xs text-[#344054]">{name}<button type="button" aria-label={`Remove ${name}`} onClick={() => { setFiles((old) => old.filter((x) => x !== name)); setPdfs((old) => old.filter((f) => f.name !== name)); setImages((old) => old.filter((f) => f.name !== name)); }} className="text-[#667085]">×</button></li>)}</ul>}<div className="mt-4 flex items-center justify-between gap-4"><p className="text-xs leading-[1.5] text-[#667085]">I&apos;ll fill in the project from your description, ask a few questions for what&apos;s missing, then walk you through each step.</p><button type="submit" aria-label={busy ? "Preparing your project" : "Start project setup"} disabled={!prompt.trim() || busy} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-blue text-white disabled:opacity-50">{busy ? <span className="size-2 animate-pulse rounded-full bg-white" /> : <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M22 2 11 13" /><path d="m22 2-7 20-4-9-9-4z" /></svg>}</button></div>{error && <p role="alert" className="mt-3 text-sm text-[#B42318]">{error} <button type="button" onClick={() => { setPhase("setup"); setSuggested([]); }} className="font-semibold underline">Continue without AI</button></p>}</form>}
 
       {(phase === "chat" || phase === "setup") && <section className="flex flex-col gap-4 rounded-[20px] border border-[#EDEDF0] bg-white p-5 sm:p-7"><div><h2 className="font-semibold text-[#101D37]">Project setup assistant</h2><p className="text-xs text-[#667085]">It uses the configured research model. Suggestions stay editable until you create the project.</p></div><div className="flex max-h-[360px] flex-col gap-3 overflow-y-auto">{messages.map((m, i) => <div key={i} className={`max-w-[90%] whitespace-pre-line rounded-[16px] px-4 py-3 text-sm ${m.from === "user" ? "ml-auto bg-[#E8EEFC] text-[#101D37]" : "border border-[#EDEDF0] bg-white text-[#344054]"}`}>{m.text}</div>)}{busy && <div role="status" className="flex items-center gap-2 text-sm text-[#667085]"><span className="size-2 animate-pulse rounded-full bg-blue" />Thinking through your project…</div>}</div>{error && <div role="alert" className="flex flex-col gap-1 rounded-[12px] border border-[#FDA29B] bg-[#FEF3F2] p-3 text-sm text-[#B42318]"><p className="font-semibold">The setup assistant did not answer.</p><p>{error}</p><p className="text-xs text-[#B42318]/80">Your draft is kept. You can retry, or fill the sections yourself.</p></div>}{phase === "chat" && questions.length > 0 && <QuestionCard questions={questions} onAnswer={answerQuestions} onSkip={skipQuestions} busy={busy} />}{phase === "chat" && !busy && questions.length === 0 && <div className="flex flex-wrap justify-between gap-3"><button type="button" onClick={() => { setPhase("setup"); setSection(0); }} className="rounded-[10px] bg-blue px-4 py-2.5 text-sm font-semibold text-white">Review suggested charter →</button>{error && lastIntake.current && <button type="button" onClick={() => { const r = lastIntake.current; if (r) void runIntake(r.mode, r.text, r.history, r.current, r.round); }} className="rounded-[10px] bg-blue px-4 py-2.5 text-sm font-semibold text-white">Try again</button>}{error && <button type="button" onClick={() => { setPhase("setup"); setSection(0); }} className="rounded-[10px] border border-[#EDEDF0] px-4 py-2.5 text-sm font-medium">Continue manually</button>}</div>}</section>}

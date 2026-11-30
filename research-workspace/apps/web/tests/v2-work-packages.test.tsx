@@ -172,9 +172,10 @@ describe("decision gate status on the project overview", () => {
 });
 
 describe("new work package form", () => {
-  it("sends the lead and due date with the title and brief, then opens Home", async () => {
+  it("sends the lead and due date with the title and brief, and stays on the page", async () => {
     const user = userEvent.setup();
-    render(<NewWorkPackage projectId="p1" onCreated={vi.fn()} />);
+    const onCreated = vi.fn();
+    render(<NewWorkPackage projectId="p1" onCreated={onCreated} />);
     await user.click(screen.getByRole("button", { name: "+ New work package" }));
     const form = screen.getByRole("form", { name: "New work package" });
     await user.type(within(form).getByLabelText("Title"), "Battery tests");
@@ -182,6 +183,8 @@ describe("new work package form", () => {
     fireEvent.change(within(form).getByLabelText(/Due date/), { target: { value: "2027-03-01" } });
     await user.click(within(form).getByRole("button", { name: "Create work package" }));
     expect(api.createWorkPackage).toHaveBeenCalledWith("p1", { title: "Battery tests", brief: undefined, lead: "Sara", due: "2027-03-01" });
-    expect(push).toHaveBeenCalledWith("/home");
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(push).not.toHaveBeenCalled();
+    expect(screen.queryByRole("form", { name: "New work package" })).not.toBeInTheDocument();
   });
 });

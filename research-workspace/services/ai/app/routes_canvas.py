@@ -19,7 +19,7 @@ from .access import task_for_user
 from .auth import require_user
 from .clients import get_pool
 from .config import get_settings
-from .deps import get_llms
+from .deps import get_project_llms
 from .evidence import (
     FINDINGS_HEADING, REFERENCES_HEADING, _plain, _section_end,
     _sfdt_heading_level, _sfdt_paragraph, _sfdt_text,
@@ -343,7 +343,7 @@ async def _trigger_content(pool, task, trigger: TriggerIn, user: UUID) -> tuple[
 
 @router.post("/tasks/{task_id}/canvas/recommendations")
 async def recommend(task_id: UUID, body: RecommendIn, user: UUID = Depends(require_user),
-                    pool=Depends(get_pool), llms=Depends(get_llms)):
+                    pool=Depends(get_pool), llms=Depends(get_project_llms)):
     """Propose ONE concrete document update from the trigger. Reads only; no document write happens here.
     When the models cannot ground a concrete update in the trigger, returns {"proposals": []} with a plain
     reason — never a fabricated recommendation."""

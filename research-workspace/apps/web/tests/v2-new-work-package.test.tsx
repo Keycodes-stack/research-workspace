@@ -17,7 +17,7 @@ import NewWorkPackage from "@/components/v2/projects/NewWorkPackage";
 beforeEach(() => { vi.clearAllMocks(); });
 
 describe("New work package", () => {
-  it("opens the form on click, creates a work package with its title and brief, reloads the list, then opens Home", async () => {
+  it("opens the form on click, creates a work package with its title and brief, reloads the list, and stays on the page", async () => {
     const onCreated = vi.fn();
     render(<NewWorkPackage projectId="p1" onCreated={onCreated} />);
     await userEvent.click(screen.getByRole("button", { name: "+ New work package" }));
@@ -27,7 +27,8 @@ describe("New work package", () => {
     await userEvent.click(screen.getByRole("button", { name: "Create work package" }));
     expect(createWorkPackage).toHaveBeenCalledWith("p1", { title: "Battery tests", brief: "Compare cells" });
     expect(onCreated).toHaveBeenCalledTimes(1);
-    expect(push).toHaveBeenCalledWith("/home");
+    expect(push).not.toHaveBeenCalled();
+    expect(screen.queryByRole("form", { name: "New work package" })).not.toBeInTheDocument();
   });
 
   it("refuses an empty title without calling the server", async () => {

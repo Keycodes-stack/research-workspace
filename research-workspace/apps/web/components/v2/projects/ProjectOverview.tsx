@@ -103,6 +103,62 @@ export default function ProjectOverview({ id }: { id: string }) {
     api.tasks(id).then(setTasks).catch((e) => setTasksError(e instanceof Error ? e.message : "Could not load work packages."));
   };
 
+  // AI-suggested work packages for this project. Suggestions are only listed here; nothing is
+  // created until the user adds one (or all) — each Add calls the same createWorkPackage as the form.
+  const [suggestions, setSuggestions] = useState<{ title: string; brief: string }[] | null>(null);
+  const [suggestReply, setSuggestReply] = useState("");
+  const [suggesting, setSuggesting] = useState(false);
+  const [suggestError, setSuggestError] = useState("");
+  const [adding, setAdding] = useState<Record<number, boolean>>({});
+  const [addingAll, setAddingAll] = useState(false);
+  const suggest = async () => {
+    setSuggestError("");
+    setSuggesting(true);
+    try {
+      const d = await api.suggestWorkPackages(id);
+      setSuggestions(d.suggestions ?? []);
+      setSuggestReply(d.reply ?? "");
+    } catch (e) {
+      setSuggestError(e instanceof Error ? e.message : "Could not suggest work packages.");
+    } finally {
+      setSuggesting(false);
+    }
+  };
+  const addSuggestion = async (index: number) => {
+    const s = suggestions?.[index];
+    if (!s) return;
+    setSuggestError("");
+    setAdding((a) => ({ ...a, [index]: true }));
+    try {
+      await api.createWorkPackage(id, { title: s.title, brief: s.brief || undefined });
+      setSuggestions((prev) => (prev ? prev.filter((_, i) => i !== index) : prev));
+      reloadTasks();
+    } catch (e) {
+      setSuggestError(e instanceof Error ? e.message : "Could not add the work package.");
+    } finally {
+      setAdding((a) => ({ ...a, [index]: false }));
+    }
+  };
+  const addAllSuggestions = async () => {
+    if (!suggestions || suggestions.length === 0) return;
+    setSuggestError("");
+    setAddingAll(true);
+    try {
+      // Sequential: each create is its own call, and a failure stops the rest so the user sees which one failed.
+      const added: number[] = [];
+      for (let i = 0; i < suggestions.length; i++) {
+        await api.createWorkPackage(id, { title: suggestions[i].title, brief: suggestions[i].brief || undefined });
+        added.push(i);
+      }
+      setSuggestions((prev) => (prev ? prev.filter((_, i) => !added.includes(i)) : prev));
+      reloadTasks();
+    } catch (e) {
+      setSuggestError(e instanceof Error ? e.message : "Could not add the work packages.");
+    } finally {
+      setAddingAll(false);
+    }
+  };
+
   useEffect(() => {
     let live = true;
     api.tasks(id).then((rows) => { if (live) setTasks(rows); }).catch((e) => { if (live) setTasksError(e instanceof Error ? e.message : "Could not load work packages."); });
@@ -194,8 +250,38 @@ export default function ProjectOverview({ id }: { id: string }) {
           <section className="rounded-[20px] border border-[#EDEDF0] bg-white p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-lg font-semibold text-[#101D37]">Work Packages</h2>
-              <NewWorkPackage projectId={id} onCreated={reloadTasks} />
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" onClick={() => void suggest()} disabled={suggesting}
+                  className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2 text-sm font-semibold text-[#101D37] disabled:opacity-60">
+                  {suggesting ? "Suggesting…" : "Suggest with AI"}
+                </button>
+                <NewWorkPackage projectId={id} onCreated={reloadTasks} />
+              </div>
             </div>
+            {suggestions !== null && <div className="mt-4 rounded-[14px] border border-[#EDEDF0] bg-[#FAFAFA] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-[#101D37]">Suggested work packages</h3>
+                {suggestions.length > 0 && <button type="button" onClick={() => void addAllSuggestions()} disabled={addingAll}
+                  className="rounded-[10px] border border-[#EDEDF0] bg-white px-3 py-1.5 text-xs font-semibold text-[#101D37] disabled:opacity-60">
+                  {addingAll ? "Adding…" : "Add all"}
+                </button>}
+              </div>
+              {suggestions.length === 0
+                ? <p className="mt-2 text-sm text-[#667085]">{suggestReply || "No work packages were suggested."}</p>
+                : <ul className="mt-3 flex flex-col gap-3">
+                  {suggestions.map((s, i) => <li key={`${s.title}-${i}`} className="rounded-[10px] border border-[#EDEDF0] bg-white p-3">
+                    <p className="text-sm font-semibold text-[#101D37]">{s.title}</p>
+                    {s.brief && <p className="mt-1 text-sm text-[#667085]">{s.brief}</p>}
+                    <div className="mt-2 flex justify-end">
+                      <button type="button" onClick={() => void addSuggestion(i)} disabled={adding[i]}
+                        className="rounded-[10px] bg-blue px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">
+                        {adding[i] ? "Adding…" : `Add ${s.title}`}
+                      </button>
+                    </div>
+                  </li>)}
+                </ul>}
+            </div>}
+            {suggestError && <p role="alert" className="mt-3 text-sm text-[#B42318]">{suggestError}</p>}
             {tasksError ? <p role="alert" className="mt-4 text-sm text-[#B42318]">Could not load work packages: {tasksError}</p> : tasks === null ? <p className="mt-4 text-sm text-[#667085]">Loading work packages…</p> : packages.length === 0 ? <p className="mt-4 text-sm text-[#667085]">No work packages yet.</p> : <table className="mt-4 w-full text-left text-sm">
               <thead><tr className="border-b border-[#EDEDF0] text-xs text-[#667085]"><th className="py-2 font-medium">Work Package</th><th className="py-2 font-medium">Responsible</th><th className="py-2 font-medium">Status</th><th className="py-2 font-medium">Sources</th><th className="py-2 font-medium">Research</th></tr></thead>
               <tbody>{packages.map((wp) => <tr key={wp.id} className="border-b border-[#EDEDF0] last:border-0">

@@ -44,7 +44,8 @@ def project_with(minimum: str):
         except ValueError:
             key, where = project_id, "p.slug = $1"
         row = await pool.fetchrow(
-            f"""SELECT p.id, p.owner_id, p.name, p.slug, p.status, p.mode::text AS mode, m.role::text AS role
+            f"""SELECT p.id, p.owner_id, p.name, p.slug, p.status, p.mode::text AS mode, m.role::text AS role,
+                       p.research_settings
                 FROM projects p JOIN project_members m ON m.project_id = p.id AND m.user_id = $2
                 WHERE {where}""", key, user)
         check_role(row["role"] if row else None, minimum)

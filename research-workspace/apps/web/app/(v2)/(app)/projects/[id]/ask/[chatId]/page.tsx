@@ -48,6 +48,7 @@ export default function ChatPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [steps, setSteps] = useState<string[] | null>(null);       // live steps while a question is answered
   const [scope, setScope] = useState<EvidenceScope>("both");
+  const [panel, setPanel] = useState<string | undefined>(undefined); // seeded from the project's stored settings
   const listRef = useRef<HTMLDivElement>(null);
   const started = useRef(false);
 
@@ -72,6 +73,19 @@ export default function ChatPage() {
     const first = pending.take(chatId);
     setScope(first?.scope ?? prefs.scope());
     prefs.setProject(projectId);
+    // Seed the ask box from the project's stored research settings (fall back to the browser
+    // preference when the project has none). A pending question's scope wins over the stored one.
+    // Guarded: older api mocks (and the home-ask tests) have no `project` method.
+    if (typeof api.project === "function") {
+      api.project(projectId)
+        .then((p) => {
+          const rs = p.research_settings;
+          if (!rs) return;
+          if (!first && rs.evidence_scope) setScope(rs.evidence_scope);
+          if (rs.panel) setPanel(rs.panel);
+        })
+        .catch(() => { /* stored settings are best-effort; the preference fallback already applies */ });
+    }
     api.messages(chatId)
       .then((m) => setTurns(toTurns(m)))
       .catch((e) => setLoadError(e instanceof Error ? e.message : "Could not load this chat."))
@@ -126,6 +140,8 @@ export default function ChatPage() {
               projectId={projectId}
               scope={scope}
               onScopeChange={(s) => { setScope(s); prefs.setScope(s); }}
+              panel={panel}
+              onPanelChange={setPanel}
               busy={steps != null || loading}
               onAsk={(q) => void ask(q, scope)}
               placeholder="Ask a follow-up question.."

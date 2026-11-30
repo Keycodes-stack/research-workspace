@@ -17,6 +17,8 @@ export interface Project {
   progress?: number | null;
   /** String summaries plus the structured project charter saved on creation. */
   meta?: Record<string, unknown>;
+  /** Research settings chosen in the new-project wizard (backend `research_settings` JSONB). */
+  research_settings?: ResearchSettings | null;
 }
 export interface SourceRow {
   id: string; title: string | null; doi: string | null; filename: string | null;
@@ -120,6 +122,14 @@ export interface ModelBreakdown {
 }
 /** Sources for an open-discovery question: uploads only, online papers only, or both. */
 export type EvidenceScope = "uploads" | "api" | "both";
+
+/** Research settings stored on a project at creation (see createProjectComplete). */
+export interface ResearchSettings {
+  evidence_scope: EvidenceScope;
+  repo_ids: string[];
+  panel: string;
+  reasoning: string;
+}
 /** A follow-up the project's saved sources did not cover: the client is told first, then asks again online. */
 export interface NotInSavedSources { kind: "not_in_saved_sources"; note: string; saved_sources: number }
 export interface ChatRow { id: string; title: string; created_at: string; updated_at: string; turns: number }

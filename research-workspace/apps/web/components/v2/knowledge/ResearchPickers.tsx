@@ -24,6 +24,7 @@ import {
   REASONING,
   updateKnowledge,
   useKnowledge,
+  type Repo,
 } from "@/lib/v2/design/knowledge";
 
 /** Small on/off switch (blue when on) */
@@ -185,18 +186,22 @@ function SectionHead({ children }: { children: ReactNode }) {
   );
 }
 
-/** Knowledge Library sources with a search box (like Claude's project picker). */
-function RepoList() {
+/** Knowledge Library sources with a search box (like Claude's project picker).
+ * With `repos` + `onReposChange` the checkboxes are controlled by the caller (the new-project
+ * wizard stages the choice until the project exists); without them they write the global store. */
+function RepoList({ repos: controlledRepos, onReposChange }: { repos?: Repo[]; onReposChange?: (repos: Repo[]) => void }) {
   const k = useKnowledge();
+  const controlled = controlledRepos !== undefined && onReposChange !== undefined;
+  const repos = controlled ? controlledRepos : k.repos;
   const [q, setQ] = useState("");
   const query = q.trim().toLowerCase();
   const shown = query
-    ? k.repos.filter(
+    ? repos.filter(
         (r) =>
           r.name.toLowerCase().includes(query) ||
           r.kind.toLowerCase().includes(query),
       )
-    : k.repos;
+    : repos;
   return (
     <>
       <div className="px-3 pb-2">
@@ -243,13 +248,17 @@ function RepoList() {
               <input
                 type="checkbox"
                 checked={r.active}
-                onChange={(e) =>
-                  updateKnowledge((s) => ({
-                    repos: s.repos.map((x) =>
-                      x.id === r.id ? { ...x, active: e.target.checked } : x,
-                    ),
-                  }))
-                }
+                onChange={(e) => {
+                  if (controlled) {
+                    onReposChange(repos.map((x) => x.id === r.id ? { ...x, active: e.target.checked } : x));
+                  } else {
+                    updateKnowledge((s) => ({
+                      repos: s.repos.map((x) =>
+                        x.id === r.id ? { ...x, active: e.target.checked } : x,
+                      ),
+                    }));
+                  }
+                }}
                 className="size-4 shrink-0 cursor-pointer accent-blue"
               />
               <span className="min-w-0 flex-1 truncate text-sm text-[#101D37]">
@@ -269,12 +278,13 @@ function RepoList() {
  * Without `scope` the toggles are the design's sample state. With `scope` (the Home ask box) they are the real
  * evidence scope of the question: uploads, online, or both (at least one must stay on).
  */
-export function SourcesPicker({ up, scope, onScopeChange }: { up?: boolean; scope?: EvidenceScope; onScopeChange?: (s: EvidenceScope) => void }) {
+export function SourcesPicker({ up, scope, onScopeChange, repos, onReposChange }: { up?: boolean; scope?: EvidenceScope; onScopeChange?: (s: EvidenceScope) => void; repos?: Repo[]; onReposChange?: (repos: Repo[]) => void }) {
   const k = useKnowledge();
   const real = scope !== undefined && onScopeChange !== undefined;
   const uploads = real ? scope !== "api" : k.useUploads;
   const online = real ? scope !== "uploads" : k.useOnline;
-  const active = k.repos.filter((r) => r.active);
+  const shownRepos = repos ?? k.repos;
+  const active = shownRepos.filter((r) => r.active);
   const parts = real
     ? [uploads && "Uploads", online && "online"].filter(Boolean)
     : [k.useUploads && "Uploads", k.useOnline && "online", active.length && `${active.length} repos`].filter(Boolean);
@@ -339,7 +349,7 @@ export function SourcesPicker({ up, scope, onScopeChange }: { up?: boolean; scop
             ))}
           </div>
           <SectionHead>Knowledge Library</SectionHead>
-          <RepoList />
+          <RepoList repos={repos} onReposChange={onReposChange} />
           <Link
             href={`${V2}/knowledge`}
             className="flex items-center justify-between border-t border-[#EDEDF0] px-4 py-3 text-sm font-semibold text-blue hover:bg-blue/[0.04]"
@@ -353,10 +363,12 @@ export function SourcesPicker({ up, scope, onScopeChange }: { up?: boolean; scop
   );
 }
 
-/** "Panel · 2 models" – which models research and cross-check the answer. */
-export function ModelsPicker({ up }: { up?: boolean }) {
+/** "Panel · 2 models" – which models research and cross-check the answer.
+ * With `panel` + `onPanelChange` the choice is controlled by the caller; without them it writes the global store. */
+export function ModelsPicker({ up, panel: controlledPanel, onPanelChange }: { up?: boolean; panel?: string; onPanelChange?: (id: string) => void }) {
   const k = useKnowledge();
-  const panel = panelFor(k.panel);
+  const controlled = controlledPanel !== undefined && onPanelChange !== undefined;
+  const panel = panelFor(controlled ? controlledPanel : k.panel);
   return (
     <Dropdown
       up={up}
@@ -394,7 +406,7 @@ export function ModelsPicker({ up }: { up?: boolean }) {
                   aria-checked={on}
                   disabled={!p.available}
                   title={p.available ? undefined : "Not connected yet"}
-                  onClick={() => updateKnowledge(() => ({ panel: p.id }))}
+                  onClick={() => controlled ? onPanelChange(p.id) : updateKnowledge(() => ({ panel: p.id }))}
                   className={`flex items-start gap-3 rounded-[14px] border px-3.5 py-3 text-left transition-colors disabled:cursor-not-allowed ${
                     on
                       ? "border-blue bg-blue/[0.05]"
@@ -455,10 +467,12 @@ export function ModelsPicker({ up }: { up?: boolean }) {
   );
 }
 
-/** Reasoning effort, shown next to the model button (like Claude's "Medium"). */
-export function ReasoningPicker({ up }: { up?: boolean }) {
+/** Reasoning effort, shown next to the model button (like Claude's "Medium").
+ * With `reasoning` + `onReasoningChange` the choice is controlled by the caller; without them it writes the global store. */
+export function ReasoningPicker({ up, reasoning: controlledReasoning, onReasoningChange }: { up?: boolean; reasoning?: string; onReasoningChange?: (id: string) => void }) {
   const k = useKnowledge();
-  const cur = REASONING.find((r) => r.id === k.reasoning) ?? REASONING[0];
+  const controlled = controlledReasoning !== undefined && onReasoningChange !== undefined;
+  const cur = REASONING.find((r) => r.id === (controlled ? controlledReasoning : k.reasoning)) ?? REASONING[0];
   return (
     <Dropdown
       up={up}
@@ -482,7 +496,8 @@ export function ReasoningPicker({ up }: { up?: boolean }) {
                 role="radio"
                 aria-checked={on}
                 onClick={() => {
-                  updateKnowledge(() => ({ reasoning: r.id }));
+                  if (controlled) onReasoningChange(r.id);
+                  else updateKnowledge(() => ({ reasoning: r.id }));
                   close();
                 }}
                 className={`flex items-start justify-between gap-3 rounded-[10px] px-3 py-2.5 text-left transition-colors ${

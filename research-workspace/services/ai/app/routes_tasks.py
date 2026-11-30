@@ -20,7 +20,7 @@ from .auth import require_user
 from .config import get_settings
 from .governance import Meter, audit, check_budget
 from .clients import get_pool
-from .deps import get_embedder, get_llms, get_tokenizer
+from .deps import get_embedder, get_llms, get_project_llms, get_tokenizer
 from .clients import get_s3
 from .deps import make_ingest_config
 from .ingest.service import SourceResult, build_session_sources
@@ -32,6 +32,10 @@ from .word_export import (
 from .retrieval.http import make_client
 from .ingest import store
 from .orchestration.engine import CrossCheckFailed, DualResult, run_dual
+from .research_settings import (
+    ResearchSettings, defaults as default_research_settings,
+    normalize_research_settings, project_research_settings,
+)
 from .orchestration.schema import extract_json, ParseError
 from .orchestration.schema import ContextChunk
 from .orchestration.prompts import fit_to_budget
@@ -49,6 +53,9 @@ class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     mode: Literal["open_discovery", "closed_repository"]
     meta: dict = Field(default_factory=dict)        # sector, lead, question, method... (descriptive only)
+    # Per-project research settings (evidence scope, repos, model panel, reasoning). Omitted means all defaults;
+    # stored in projects.research_settings, never in meta.
+    research_settings: ResearchSettings | None = None
 
 
 class PlannedWorkPackage(BaseModel):
@@ -694,12 +701,14 @@ def _clean_meta(meta: dict) -> dict:
 
 @router.post("/projects", status_code=201)
 async def create_project(body: ProjectIn, user: UUID = Depends(require_user), pool=Depends(get_pool)):
+    settings = body.research_settings.model_dump() if body.research_settings else default_research_settings()
     pid = await pool.fetchval(
-        "INSERT INTO projects (owner_id, name, mode, meta) VALUES ($1, $2, $3, $4::jsonb) RETURNING id",
-        user, body.name.strip(), body.mode, json.dumps(_clean_meta(body.meta)),
+        "INSERT INTO projects (owner_id, name, mode, meta, research_settings) VALUES ($1, $2, $3, $4::jsonb, $5::jsonb) RETURNING id",
+        user, body.name.strip(), body.mode, json.dumps(_clean_meta(body.meta)), json.dumps(settings),
     )
     await audit(pool, pid, user, "project.create", "project", pid, name=body.name, mode=body.mode)
-    return {"id": pid, "name": body.name.strip(), "mode": body.mode, "meta": _clean_meta(body.meta)}
+    return {"id": pid, "name": body.name.strip(), "mode": body.mode, "meta": _clean_meta(body.meta),
+            "research_settings": settings}
 
 
 # ---- the project's spec values (spec 3.3-3.7; enforced here and by the database CHECK constraints) ----
@@ -899,8 +908,10 @@ async def create_project_complete(body: ProjectCompleteIn, user: UUID = Depends(
         async with conn.transaction():
             project_id = uuid4()
             slug = _slug(body.name, project_id)
+            settings = body.research_settings.model_dump() if body.research_settings else default_research_settings()
             values = {**columns, "id": project_id, "owner_id": user, "name": body.name.strip(), "mode": body.mode,
-                      "slug": slug, "status": "Active", "meta": json.dumps(meta)}
+                      "slug": slug, "status": "Active", "meta": json.dumps(meta),
+                      "research_settings": json.dumps(settings)}
             names = list(values)
             placeholders = ", ".join(f"${i}" for i in range(1, len(names) + 1))
             await conn.execute(f"INSERT INTO projects ({', '.join(names)}) VALUES ({placeholders})", *values.values())
@@ -959,7 +970,7 @@ async def create_project_complete(body: ProjectCompleteIn, user: UUID = Depends(
         await audit(pool, pid, user, "task.create", "task", item["id"], title=item["title"], source="project_setup")
     # The research is not started here: each work package shows "Start research" on its Evidence page.
     return {"id": pid, "slug": slug, "name": body.name.strip(), "mode": body.mode, "meta": meta,
-            "work_packages": packages}
+            "research_settings": settings, "work_packages": packages}
 
 
 class WorkPackageIn(BaseModel):
@@ -1041,7 +1052,23 @@ async def list_projects(user: UUID = Depends(require_user), pool=Depends(get_poo
 @router.get("/projects/{project_id}")
 async def get_project(project=Depends(project_for_user)):
     return {"id": project["id"], "slug": project["slug"], "status": project["status"], "name": project["name"],
-            "mode": project["mode"], "role": project["role"]}
+            "mode": project["mode"], "role": project["role"],
+            "research_settings": normalize_research_settings(project["research_settings"])}
+
+
+@router.put("/projects/{project_id}/research-settings")
+async def update_research_settings(body: ResearchSettings, project=Depends(project_with("researcher")),
+                                   user: UUID = Depends(require_user), pool=Depends(get_pool)):
+    """Update a project's research settings (evidence scope, repos, model panel, reasoning). Only the fields
+    sent change; the rest keep their stored values. An unknown panel, repository or value is rejected with
+    422 by the ResearchSettings validation. Researcher minimum; a non-member gets 404, a viewer 403."""
+    stored = normalize_research_settings(project["research_settings"])
+    merged = ResearchSettings(**{**stored, **body.model_dump(exclude_unset=True)}).model_dump()
+    await pool.execute("UPDATE projects SET research_settings=$2::jsonb WHERE id=$1",
+                       project["id"], json.dumps(merged))
+    await audit(pool, project["id"], user, "project.research_settings", "project", project["id"],
+                **{k: str(v) for k, v in body.model_dump(exclude_unset=True).items()})
+    return {"id": str(project["id"]), "research_settings": merged}
 
 
 @router.get("/projects/{project_id}/tasks")
@@ -1446,8 +1473,9 @@ def reading_note(sources: int, passages: int) -> str:
 
 class AskIn(BaseModel):
     question: str = Field(min_length=3, max_length=4000)
-    # open discovery only: restrict to uploaded PDFs, to discovered papers, or both
-    scope: Literal["uploads", "api", "both"] = "both"
+    # open discovery only: restrict to uploaded PDFs, to discovered papers, or both.
+    # Omitted (None) means the project's stored evidence_scope (default "both"); closed mode ignores it.
+    scope: Literal["uploads", "api", "both"] | None = None
     # open discovery only: search just these sources (API clients; the web app searches every project upload)
     source_ids: list[UUID] | None = None
     # Online lookup is allowed for "api" and "both"; "uploads" never makes an online request.
@@ -1553,7 +1581,7 @@ async def ask(
     pool=Depends(get_pool),
     embedder=Depends(get_embedder),
     tokenizer=Depends(get_tokenizer),
-    llms=Depends(get_llms),
+    llms=Depends(get_project_llms),
     s3=Depends(get_s3),
 ):
     t0 = time.monotonic()
@@ -1583,13 +1611,18 @@ async def ask(
             "SELECT id FROM sources WHERE project_id=$1 AND origin <> 'user_upload'", th["project_id"])]
 
     cfg = get_settings()
+    # The scope for this question: the request's own scope when sent, else the project's stored evidence_scope.
+    # Closed mode ignores scope entirely (its plan is set below), so it is resolved here for open discovery only.
+    scope = body.scope
+    if th["mode"] != "closed_repository" and scope is None:
+        scope = (await project_research_settings(pool, th["project_id"]))["evidence_scope"]
     first_question = not await pool.fetchval(
         "SELECT EXISTS (SELECT 1 FROM messages WHERE thread_id=$1 AND role='user')", thread_id)
     if th["mode"] == "closed_repository":
         plan = EvidencePlan(source_ids, False, False)
     else:
-        online_ok = body.online and body.scope != "uploads"
-        plan = plan_evidence(body.scope, body.evidence, first_question, upload_ids, paper_ids, online_ok)
+        online_ok = body.online and scope != "uploads"
+        plan = plan_evidence(scope, body.evidence, first_question, upload_ids, paper_ids, online_ok)
     context = topic_context(
         body.question,
         await pool.fetchval("SELECT name FROM projects WHERE id=$1", th["project_id"]),
@@ -1610,7 +1643,7 @@ async def ask(
 
     async def search_saved():
         progress(thread_id, f"Searching this project's {len(search_ids)} "
-                            f"{'uploaded documents' if plan.fresh or body.scope == 'uploads' else 'saved sources'}...")
+                            f"{'uploaded documents' if plan.fresh or scope == 'uploads' else 'saved sources'}...")
         hits = await store.search_per_source(pool, q, search_ids, MAX_PASSAGES_PER_SOURCE)
         progress(thread_id, f"Saved sources searched ({len(hits)} passages).")
         return hits
@@ -1670,7 +1703,7 @@ async def ask(
             reason = "integrity_failure"
         elif plan.fresh and not online_ids and not plan.search_ids:
             reason = "online_search_failed"            # nothing came back from the APIs (or saving failed)
-        elif body.scope == "uploads" and not search_ids:
+        elif scope == "uploads" and not search_ids:
             reason = "no_uploads"
         else:
             reason = "no_source_chunks"

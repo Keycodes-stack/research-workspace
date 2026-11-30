@@ -57,7 +57,7 @@ class Api:
 @pytest.fixture
 def api(db_url):
     from app.clients import get_pool, get_s3
-    from app.deps import get_embedder, get_llms, get_tokenizer
+    from app.deps import get_embedder, get_llms, get_project_llms, get_tokenizer
     from app.ingest.embeddings import HashEmbedder
     from app.ingest.tokenizer import RegexTokenizer
     from app.main import app
@@ -81,6 +81,9 @@ def api(db_url):
     app.dependency_overrides[get_embedder] = lambda: HashEmbedder()
     app.dependency_overrides[get_tokenizer] = lambda: RegexTokenizer()
     app.dependency_overrides[get_llms] = lambda: holder["api"].llms
+    # /ask and canvas take their models from the project's stored panel (get_project_llms); in tests that
+    # dependency is the same fake pair, whatever the panel says.
+    app.dependency_overrides[get_project_llms] = lambda: holder["api"].llms
 
     with TestClient(app) as client:
         holder["api"] = Api(client, s3)

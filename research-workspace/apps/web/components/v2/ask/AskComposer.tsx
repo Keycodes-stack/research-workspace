@@ -18,7 +18,7 @@ type Upload = { key: string; name: string; state: "uploading" | "added" | "faile
  * so every later question can use them). The mic dictates into the box, same as the reference Home prompt.
  */
 export default function AskComposer({
-  projectId, projects, onProjectChange, onCreateProject, scope, onScopeChange, busy, onAsk,
+  projectId, projects, onProjectChange, onCreateProject, scope, onScopeChange, panel, onPanelChange, busy, onAsk,
   placeholder = "Describe a question, research objective or decision to make..",
   thread,
 }: {
@@ -32,6 +32,9 @@ export default function AskComposer({
   onCreateProject?: () => void;
   scope: EvidenceScope;
   onScopeChange: (s: EvidenceScope) => void;
+  /** when given with onPanelChange, the model panel is controlled by the caller (project Ask seeding) */
+  panel?: string;
+  onPanelChange?: (id: string) => void;
   busy: boolean;
   onAsk: (question: string) => void;
   placeholder?: string;
@@ -162,7 +165,7 @@ export default function AskComposer({
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <SourcesPicker scope={scope} onScopeChange={onScopeChange} />
-          <ModelsPicker />
+          <ModelsPicker panel={panel} onPanelChange={onPanelChange} />
           <ReasoningPicker />
         </div>
         <div className="flex items-center gap-2.5">

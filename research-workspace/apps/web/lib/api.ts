@@ -1,5 +1,5 @@
 import type {
-  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, DiscoveredPaper, DiscoverStandaloneResult, IngestSelectedResult, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole, CanvasData, CanvasProposal, CanvasRecommendations, CanvasTrigger,
+  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, ResearchSettings, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, DiscoveredPaper, DiscoverStandaloneResult, IngestSelectedResult, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole, CanvasData, CanvasProposal, CanvasRecommendations, CanvasTrigger,
 } from "./types";
 import type { IntakeResponse, ProjectDraft, ProjectInsights } from "./projectIntake";
 
@@ -213,6 +213,8 @@ export const api = {
     work_packages: { title: string; brief: string; lead?: string; due?: string }[];
     insights?: ProjectInsights;
     intake_qa?: { question: string; answer: string }[];
+    /** Evidence scope, repos, model panel and reasoning chosen in the wizard. */
+    research_settings?: ResearchSettings;
   }) => call<Project & { work_packages: { id: string; title: string }[] }>("/projects/complete", json(body)),
   /** The people directory. Inactive people are included only when asked for. */
   people: (includeInactive = false) =>
@@ -254,6 +256,10 @@ export const api = {
   /** Add one work package to a project (its code, research task, Workspace document and evidence research). */
   createWorkPackage: (pid: string, body: { title: string; brief?: string; lead?: string; due?: string }) =>
     call<{ id: string; code: string; title: string }>(`/projects/${pid}/work-packages`, json(body)),
+  /** Ask the AI to suggest work packages for this project from its charter and sources. Writes nothing. */
+  suggestWorkPackages: (pid: string) =>
+    call<{ suggestions: { title: string; brief: string }[]; reply: string; model: string }>(
+      `/projects/${pid}/suggest-work-packages`, { method: "POST" }),
   /** Change a work package's stage, progress, lead or due date. Send null to clear lead or due. */
   updateWorkPackage: (taskId: string, body: { stage?: string; progress?: number; lead?: string | null; due?: string | null }) =>
     call<{ code: string; lead_id: string | null; due_date: string | null; stage: string; progress: number }>(

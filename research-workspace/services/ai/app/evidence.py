@@ -17,7 +17,8 @@ from .access import task_for_user, project_for_user, task_sources
 from .auth import require_user
 from .clients import get_pool, get_s3
 from .config import get_settings
-from .deps import get_embedder, get_llms, get_tokenizer
+from .deps import get_embedder, get_tokenizer
+from .research_settings import load_project_llms, normalize_research_settings, scholarly_search_enabled
 from .governance import Meter, check_budget, audit
 from .ingest import store
 from .measurements import measurements_for
@@ -56,6 +57,18 @@ def configured_models() -> dict[str, dict[str, str]]:
     s = get_settings()
     return {"model_a": {"label": model_label(s.model_a_provider, s.model_a_name)},
             "model_b": {"label": model_label(s.model_b_provider, s.model_b_name)}}
+
+
+def panel_model_labels(panel_id: str | None) -> dict[str, dict[str, str]]:
+    """The evidence-run model labels for a research panel — the models that panel actually uses.
+    None means the run fell back to the global pair, so the global labels are shown instead."""
+    if panel_id is None:
+        return configured_models()
+    from .research_settings import PANELS
+
+    (provider_a, name_a), (provider_b, name_b) = PANELS[panel_id]
+    return {"model_a": {"label": model_label(provider_a, name_a)},
+            "model_b": {"label": model_label(provider_b, name_b)}}
 
 
 def _items(value: Any) -> list[str]:
@@ -207,7 +220,7 @@ async def _research_row(pool, task_id: UUID):
     """The project and work package fields the research question is built from. The brief lives on the task."""
     return await pool.fetchrow(
         """SELECT t.id AS task_id, t.project_id, p.mode::text AS mode, p.name, p.business_objective,
-                  p.business_case, p.expected_outcome, p.in_scope, p.out_of_scope,
+                  p.business_case, p.expected_outcome, p.in_scope, p.out_of_scope, p.research_settings,
                   w.title, t.brief, w.stage, w.due_date
            FROM tasks t JOIN projects p ON p.id = t.project_id
            LEFT JOIN work_packages w ON w.id = t.work_package_id
@@ -225,8 +238,20 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
     question = build_question(project, wp)
     await pool.execute("UPDATE evidence_runs SET status='running', question=$2 WHERE task_id=$1", task_id, question)
     progress(task_id, "Reading the project and the work package...", reset=True)
+    # The project's stored research settings (defaults when nothing is stored). The run's model labels come
+    # from its panel; if the panel pair cannot be built and the global pair is used instead, the labels are
+    # corrected to the global pair at step 3 below.
+    settings = normalize_research_settings(row["research_settings"])
+    scope = settings["evidence_scope"]
+    run_models = panel_model_labels(settings["panel"])
 
-    # 1. Sources: closed repositories use their locked sources only; open discovery stores the top papers.
+    # 1. Sources: closed repositories use their locked sources only; open discovery follows the project's stored
+    #    evidence scope — "uploads" never searches online, "api" never reads the uploads, "both" does both.
+    #    The online search runs only when a scholarly repository is active in the project's settings: the
+    #    Knowledge Library entries are sample rows, not real repositories, and only the scholarly ones (r1, r2,
+    #    r4, r7) stand for the OpenAlex / Europe PMC search this backend actually runs. The patent (r3), news
+    #    (r6, r8) and drive (r5) entries have no backend provider and change nothing here.
+    online = False
     if row["mode"] == "closed_repository":
         source_ids = [s["id"] for s in await task_sources(pool, task_id)]
         if not source_ids:
@@ -235,11 +260,21 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
         uploads = []
     else:
         uploads = [r["id"] for r in await pool.fetch(
-            "SELECT id FROM sources WHERE project_id=$1 AND origin = 'user_upload'", project_id)]
+            "SELECT id FROM sources WHERE project_id=$1 AND origin = 'user_upload'", project_id)] \
+            if scope != "api" else []
         source_ids = uploads
+        online = scope != "uploads" and scholarly_search_enabled(settings)
+        if scope == "api" and not online:
+            # The scope needs the online search, but no scholarly repository is active: nothing can be searched
+            # and there are no uploads to fall back on, so the run waits instead of answering from nothing.
+            await _finish(pool, task_id, "waiting",
+                          statement="Online search is off for this project: no scholarly repository is active in "
+                                    "its research settings, so no papers can be searched. Turn on a scholarly "
+                                    "repository, or change the evidence scope to uploads.")
+            return
 
     embedder, tokenizer, s3 = get_embedder(), get_tokenizer(), get_s3()
-    if row["mode"] != "closed_repository":
+    if row["mode"] != "closed_repository" and online:
         results, _picked, _found, _stats = await search_and_store(
             pool, s3, embedder, tokenizer, cfg, project_id, task_id, search_text(project, wp), reuse_known=True)
         source_ids = list(dict.fromkeys([*source_ids, *[r.source_id for r in results if r.chunks]]))
@@ -251,11 +286,11 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
     best = max((h.similarity for h in hits), default=None)
     if best is None:
         await _finish(pool, task_id, "complete", statement="No passage in the sources matches this work package yet.",
-                      models=configured_models())
+                      models=run_models)
         await _add_references(pool, task_id, [])
         return
     if best < cfg.similarity_threshold and cfg.similarity_gate == "strict":
-        await _finish(pool, task_id, "complete", models=configured_models(),
+        await _finish(pool, task_id, "complete", models=run_models,
                       statement="No passage is close enough to the work package, so no model was asked.")
         return
     # Lenient gate: loose matches go to the models; the quote check removes whatever the sources do not support.
@@ -269,13 +304,18 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
     chunks, _trimmed = fit_to_budget(chunks, cfg.evidence_context_token_budget)
     papers_read = len({c.label for c in chunks})
 
-    # 3. Both models read the passages; model A also judges the two answers (as in /ask).
+    # 3. Both models read the passages; model A also judges the two answers (as in /ask). The pair is the
+    #    project's stored panel, falling back to the global pair when the panel cannot be built — in which case
+    #    the run's labels say which models actually ran.
     await check_budget(pool, project_id)
     # The total is known now (the papers in context), but no per-paper done exists: the models read them all in
     # one call, so papers_done stays null and Home shows no percent here rather than a faked one.
     progress(task_id, f"Two models are reading {papers_read} papers...",
              counts={"papers_done": None, "papers_total": papers_read})
-    meter = Meter(get_llms())
+    llms, panel_used = await load_project_llms(pool, project_id)
+    if panel_used is None:
+        run_models = configured_models()
+    meter = Meter(llms)
     a, b = meter.llms
     vcfg = VerifyConfig(cfg.fuzzy_threshold, cfg.min_quote_tokens, cfg.min_support, cfg.strict_numbers)
     try:
@@ -300,7 +340,7 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
         for source_id in read_source_ids(ordered, meta):
             await conn.execute(
                 "INSERT INTO task_sources (task_id, source_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", task_id, source_id)
-    models = configured_models()
+    models = run_models
     await _finish(pool, task_id, "complete", statement=result.statement or (UNVERIFIED_NOTE if fallback else None),
                   papers_read=papers_read, models=models)
     await _add_references(pool, task_id, items)

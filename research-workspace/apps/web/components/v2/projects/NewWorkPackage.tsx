@@ -1,13 +1,10 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import { api } from "@/lib/api";
-import { V2 } from "@/lib/v2/routes";
 
-/** "+ New work package": a title and a brief. The package gets its code, its Workspace document and its evidence research. After a successful create, the Home tab opens (same browser tab). */
+/** "+ New work package": a title and a brief. The package gets its code, its Workspace document and its evidence research. After a successful create, the form closes and the list on this page refreshes — the user stays here. */
 export default function NewWorkPackage({ projectId, onCreated }: { projectId: string; onCreated: () => void }) {
-  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [brief, setBrief] = useState("");
@@ -30,8 +27,7 @@ export default function NewWorkPackage({ projectId, onCreated }: { projectId: st
       });
       close();
       onCreated();
-      // The work package is created: open the Home tab, same browser tab.
-      router.push(`${V2}/home`);
+      // The work package is created: stay on this page; onCreated refreshes the table below.
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create the work package.");
     } finally {
