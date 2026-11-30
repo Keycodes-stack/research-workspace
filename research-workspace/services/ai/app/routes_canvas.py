@@ -187,18 +187,23 @@ async def complete_canvas_dual_with_judge(llms, system: str, prompt: str) -> dic
 
 
 def _pairs(rows) -> list[dict]:
-    """User questions with the assistant answer that follows each one, in thread order."""
+    """User questions with the assistant answer that follows each one, in thread order.
+
+    The similarity/answer metadata columns are optional: the canvas list query selects them,
+    but the recommendation trigger queries select only id/role/content. A missing column must
+    never 500 the recommendation flow — use .get() (asyncpg Record and plain dict both support it)."""
     pairs, open_pair = [], None
     for r in rows:
         if r["role"] == "user":
             if open_pair is not None:
                 pairs.append(open_pair)
+            created = r.get("created_at")
             open_pair = {"question_id": str(r["id"]), "question": r["content"], "answer_id": None,
-                         "answer": None, "answer_kind": None, "top_similarity": r["top_similarity"],
-                         "created_at": r["created_at"].isoformat() if r["created_at"] else None}
+                         "answer": None, "answer_kind": None, "top_similarity": r.get("top_similarity"),
+                         "created_at": created.isoformat() if created else None}
         elif r["role"] == "assistant" and open_pair is not None:
             open_pair.update({"answer_id": str(r["id"]), "answer": r["content"],
-                              "answer_kind": r["answer_kind"]})
+                              "answer_kind": r.get("answer_kind")})
             pairs.append(open_pair)
             open_pair = None
     if open_pair is not None:

@@ -307,3 +307,40 @@ def test_tiptap_append_finding_pure():
     out = _apply_tiptap(TIPTAP, _prop())
     assert out is not None
     assert "twelve weeks" in out and "Samples were stable at 4 C." in out
+
+
+def test_pairs_minimal_rows_pure():
+    """Regression: the recommendation trigger queries select only id/role/content, so _pairs
+    must not KeyError on the missing top_similarity/answer_kind/created_at columns (live 500,
+    30 Nov 2026: 'Suggest document update' on a setup question always returned internal error)."""
+    from uuid import uuid4
+
+    from app.routes_canvas import _pairs
+    qid, aid = uuid4(), uuid4()
+    rows = [{"id": qid, "role": "user", "content": "What deliverable do you expect?"},
+            {"id": aid, "role": "assistant", "content": "A feasibility report."}]
+    pairs = _pairs(rows)
+    assert len(pairs) == 1
+    assert pairs[0]["question_id"] == str(qid)
+    assert pairs[0]["question"] == "What deliverable do you expect?"
+    assert pairs[0]["answer"] == "A feasibility report."
+    assert pairs[0]["top_similarity"] is None
+    assert pairs[0]["created_at"] is None
+
+
+def test_pairs_full_rows_keep_metadata_pure():
+    """The canvas list query selects the metadata columns; they must still flow through."""
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from app.routes_canvas import _pairs
+    qid, aid = uuid4(), uuid4()
+    now = datetime(2026, 11, 30, 8, 0, tzinfo=timezone.utc)
+    rows = [{"id": qid, "role": "user", "content": "Q?", "top_similarity": 0.91,
+             "answer_kind": None, "created_at": now},
+            {"id": aid, "role": "assistant", "content": "A.", "top_similarity": None,
+             "answer_kind": "grounded", "created_at": now}]
+    pairs = _pairs(rows)
+    assert pairs[0]["top_similarity"] == 0.91
+    assert pairs[0]["answer_kind"] == "grounded"
+    assert pairs[0]["created_at"] == "2026-11-30T08:00:00+00:00"
