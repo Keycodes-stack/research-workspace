@@ -62,6 +62,11 @@ class ProjectCompleteIn(ProjectIn):
     work_packages: list[PlannedWorkPackage] = Field(default_factory=list, max_length=12)
     charter: dict[str, Any] = Field(default_factory=dict)
     insights: dict[str, Any] | None = None
+    # The setup questions the user actually answered in the wizard, as {question, answer} pairs.
+    # Sent by the wizard at creation time (it is the only place that knows them); cleaned and stored
+    # as a "Project setup" chat thread so the canvas can show them. Not validated strictly — a bad
+    # pair is dropped by _clean_intake_qa, never allowed to block creating the project.
+    intake_qa: list[dict[str, Any]] = Field(default_factory=list)
 
     @field_validator("charter", "insights")
     @classmethod
@@ -288,6 +293,24 @@ def _clean_intake_questions(raw: Any) -> list[dict[str, Any]]:
                 "options": options,
             })
     return questions
+
+
+def _clean_intake_qa(raw: Any) -> list[dict[str, str]]:
+    """Setup Q&A the user actually answered, cleaned for storage. Only a pair with both a real
+    question and a real answer survives — an unanswered question, a blank answer, or a malformed
+    pair is dropped, never stored and never invented. At most 12 pairs (six questions per round,
+    at most two answer rounds reach creation)."""
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw[:12]:
+        if not isinstance(item, dict):
+            continue
+        question = _intake_text(item.get("question"), 220)
+        answer = _intake_text(item.get("answer"), 2000)
+        if question and answer:
+            out.append({"question": question, "answer": answer})
+    return out
 
 
 PROJECT_INTAKE_JUDGE_SYSTEM = """You are the cross-checker for project setup. Two independent models (A and B) drafted the same project charter from the same brief and draft; their drafts are given below as JSON.
@@ -829,6 +852,29 @@ def _dependency_text(brief: str | None) -> str:
     return str(workstream.get("dependencies") or "").lower()
 
 
+async def _store_intake_qa(conn, project_id: UUID, qa: list[dict[str, str]]) -> None:
+    """Save the setup Q&A as one "Project setup" thread under the project's chat task, so GET /canvas
+    reads it like any other project chat (source "chat") and it can trigger a recommendation like any
+    other question. One user message (the question) followed by one assistant message (the user's
+    answer) per pair. The messages carry clock_timestamp() each, not the default now(): now() is
+    frozen for the whole transaction, and equal timestamps would leave the canvas pairing the rows
+    by random message id instead of in the order they were answered."""
+    from .routes_chats import chat_task_id
+
+    task_id = await chat_task_id(conn, project_id)
+    thread_id = await conn.fetchval(
+        "INSERT INTO threads (task_id, title) VALUES ($1, 'Project setup') RETURNING id", task_id)
+    for pair in qa:
+        await conn.execute(
+            "INSERT INTO messages (thread_id, role, content, created_at)"
+            " VALUES ($1, 'user', $2, clock_timestamp())",
+            thread_id, pair["question"])
+        await conn.execute(
+            "INSERT INTO messages (thread_id, role, content, created_at)"
+            " VALUES ($1, 'assistant', $2, clock_timestamp())",
+            thread_id, pair["answer"])
+
+
 @router.post("/projects/complete", status_code=201)
 async def create_project_complete(body: ProjectCompleteIn, user: UUID = Depends(require_user), pool=Depends(get_pool)):
     """Create the reviewed charter, its work packages, their dependencies and decision gates in one transaction (spec section 5)."""
@@ -900,6 +946,11 @@ async def create_project_complete(body: ProjectCompleteIn, user: UUID = Depends(
                     str(gate.get("criteria") or "")[:4000] or None,
                     ", ".join(w for w in (gate.get("workstreams") or []) if isinstance(w, str)) or None,
                 )
+            # The setup Q&A the user answered in the wizard: stored with the project, in the same
+            # transaction, so a project is never created without its setup answers.
+            qa = _clean_intake_qa(body.intake_qa)
+            if qa:
+                await _store_intake_qa(conn, pid, qa)
     _schedule_ai_documents(pool, body.name.strip(), str(body.charter.get("objective") or ""), llms,
                            [{"id": p["id"], "title": p["title"]} for p in packages],
                            [{"title": w.title, "brief": w.brief} for w in body.work_packages])

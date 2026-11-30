@@ -2,9 +2,11 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const { pushMock } = vi.hoisted(() => ({ pushMock: vi.fn() }));
+
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(),
   usePathname: () => "/projects/p1/work-packages/t1/canvas",
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ push: pushMock, replace: vi.fn() }),
   useParams: () => ({ id: "p1", taskId: "t1" }),
   notFound: () => { throw new Error("NEXT_NOT_FOUND"); },
 }));
@@ -97,8 +99,15 @@ describe("work package canvas", () => {
     await vi.waitFor(() => expect(api.workPackageDocument).toHaveBeenCalledWith("t1"));
     expect(api.canvasApply).toHaveBeenCalledWith("t1", proposal, 3);
     expect(await screen.findByText(/Saved as version 4/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open workspace" })).toHaveAttribute("href", "/projects/p1/workspace/t1");
     expect(screen.queryByText("Add the battery cost finding")).toBeNull();
+  });
+
+  it("Open workspace navigates to the work package workspace", async () => {
+    const user = await openProposals();
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText(/Saved as version 4/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Open workspace" }));
+    expect(pushMock).toHaveBeenCalledWith("/projects/p1/workspace/t1");
   });
 
   it("a 409 shows the stale-document message instead of applying", async () => {

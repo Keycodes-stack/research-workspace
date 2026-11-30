@@ -191,6 +191,14 @@ async def _finish(pool, task_id: UUID, status: str, *, statement: str | None = N
         task_id, status, statement, papers_read, json.dumps(models or {}), error)
     if status == "complete":
         await _advance_stage(pool, task_id)
+        # The stored progress is hand-kept (default 0), but the list derivation already counts a
+        # finished run as 100 — so persist 100 here, and list_tasks / the Word export agree too.
+        # tasks.status is untouched: the approval lock (PUT /tasks/{id}/sources, approve) keys off
+        # tasks.status = 'draft', not this column. No-op for a task with no work package row.
+        await pool.execute(
+            """UPDATE work_packages SET progress=100
+               WHERE id=(SELECT work_package_id FROM tasks WHERE id=$1)""",
+            task_id)
 
 
 # ---- the research itself --------------------------------------------------------------------------------------

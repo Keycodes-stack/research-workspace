@@ -130,6 +130,25 @@ export type IntakeResponse = {
   model: string;
 };
 
+/** One setup question the user answered in the wizard, kept so the project is created with its
+ *  setup Q&A (stored server-side as a "Project setup" chat thread, shown on the canvas). */
+export type IntakeQA = { question: string; answer: string };
+
+/** Parse the wizard's submitted answers back into pairs. QuestionCard submits one block per
+ *  question, "Q: <question>\nA: <answer>", blocks joined by a blank line. Only pairs with both
+ *  a question and an answer survive — an unanswered question is never stored. */
+export function parseIntakeAnswers(text: string): IntakeQA[] {
+  const out: IntakeQA[] = [];
+  for (const block of text.split(/\n\s*\n/)) {
+    const match = /^Q: (.*)\nA: (.*)$/s.exec(block.trim());
+    if (!match) continue;
+    const question = match[1].trim();
+    const answer = match[2].trim();
+    if (question && answer) out.push({ question, answer });
+  }
+  return out;
+}
+
 export type RiskLevel = "Low" | "Medium" | "High";
 /** First AI assessment of a project, saved with the project in meta.insights. */
 export type ProjectInsights = {

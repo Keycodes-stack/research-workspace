@@ -72,6 +72,29 @@ def test_non_finite_feasibility_falls_back_to_neutral():
     assert _clean_insights({"feasibility": "high"}, "m")["feasibility"] == 50
 
 
+def test_clean_intake_qa_keeps_only_answered_pairs():
+    from app.routes_tasks import _clean_intake_qa
+
+    assert _clean_intake_qa([
+        {"question": "When would you like the project to start and finish?", "answer": "Jan – Jun 2027 (6 months)"},
+        {"question": "What budget range are you planning for?", "answer": "  "},  # unanswered: dropped
+        {"question": " ", "answer": "Something"},  # no question: dropped
+        {"question": "What should this project cover?", "answer": "Technical feasibility only"},
+        "not a pair",  # malformed: dropped
+        {"question": "Extra", "answer": "Yes"},
+    ]) == [
+        {"question": "When would you like the project to start and finish?", "answer": "Jan – Jun 2027 (6 months)"},
+        {"question": "What should this project cover?", "answer": "Technical feasibility only"},
+        {"question": "Extra", "answer": "Yes"},
+    ]
+    assert _clean_intake_qa("not a list") == []
+    assert _clean_intake_qa(None) == []
+    # Long answers are cut, never rejected: a bad pair must not block creating the project.
+    assert _clean_intake_qa([{"question": "Q", "answer": "x" * 5000}])[0]["answer"] == "x" * 2000
+    # At most 12 pairs, in the order they were answered.
+    assert len(_clean_intake_qa([{"question": f"Q{i}", "answer": "A"} for i in range(20)])) == 12
+
+
 # ---- routes (need the Postgres fixture; CI runs them) -----------------------
 
 def test_intake_asks_the_four_fixed_questions_first_then_the_ai_fills_the_charter(api):
@@ -178,6 +201,54 @@ def test_complete_without_insights_stores_no_assessment(api):
     listed = api.get("/projects", headers=hdr()).json()["projects"]
     project = next(p for p in listed if p["id"] == r.json()["id"])
     assert "insights" not in project["meta"]
+
+
+def test_complete_stores_intake_qa_as_setup_thread_shown_on_canvas(api):
+    """The wizard's answered setup questions are stored with the project and come back on the canvas
+    (source "chat", thread "Project setup"), newest first; an unanswered pair is never stored. The
+    hidden chat task does not leak into the work package list."""
+    api.llms = pair()
+    body = {
+        "name": "Heat recovery", "mode": "open_discovery",
+        "meta": {"lead": "Sara", "priority": "High"},
+        "charter": {"type": "Technical Feasibility", "objective": "Recover heat", "departments": ["Engineering"], "mode": "open_discovery"},
+        "work_packages": [{"title": "Pilot study", "brief": "{}"}],
+        "intake_qa": [
+            {"question": "When would you like the project to start and finish?", "answer": "Jan – Jun 2027 (6 months)"},
+            {"question": "What budget range are you planning for?", "answer": ""},  # unanswered: dropped
+            {"question": "What should this project cover?", "answer": "Technical feasibility only"},
+        ],
+    }
+    r = api.post("/projects/complete", headers=hdr(), json=body)
+    assert r.status_code == 201, r.text
+    created = r.json()
+    task_id = created["work_packages"][0]["id"]
+
+    tasks = api.get(f"/projects/{created['id']}/tasks", headers=hdr()).json()["tasks"]
+    assert [t["title"] for t in tasks] == ["Pilot study"]  # the chat task stays hidden
+
+    canvas = api.get(f"/tasks/{task_id}/canvas", headers=hdr())
+    assert canvas.status_code == 200, canvas.text
+    questions = canvas.json()["questions"]
+    assert [(q["question"], q["answer"], q["source"], q["title"]) for q in questions] == [
+        ("What should this project cover?", "Technical feasibility only", "chat", "Project setup"),
+        ("When would you like the project to start and finish?", "Jan – Jun 2027 (6 months)", "chat", "Project setup"),
+    ]
+
+
+def test_complete_without_intake_qa_shows_no_questions_on_canvas(api):
+    """A project created before this fix (or without the wizard) has no setup thread: the canvas
+    keeps showing "No questions yet" for it, exactly as before."""
+    api.llms = pair()
+    r = api.post("/projects/complete", headers=hdr(), json={
+        "name": "Plain", "mode": "open_discovery", "meta": {},
+        "charter": {"type": "Technical Feasibility", "objective": "Plain"},
+        "work_packages": [{"title": "Pilot study", "brief": "{}"}]})
+    assert r.status_code == 201, r.text
+    task_id = r.json()["work_packages"][0]["id"]
+    canvas = api.get(f"/tasks/{task_id}/canvas", headers=hdr())
+    assert canvas.status_code == 200, canvas.text
+    assert canvas.json()["questions"] == []
 
 
 # ---- research mode is detected, never asked -------------------------------

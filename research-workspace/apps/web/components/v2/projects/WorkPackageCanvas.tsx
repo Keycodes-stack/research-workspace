@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import TopBar from "@/components/v2/dashboard/TopBar";
 import ProjectsPanel from "@/components/v2/dashboard/ProjectsPanel";
@@ -21,6 +21,7 @@ const CATEGORY_CLS: Record<string, string> = {
  * document until the user presses Approve on a proposal.
  */
 export default function WorkPackageCanvas({ projectId, taskId }: { projectId: string; taskId: string }) {
+  const router = useRouter();
   const { projects } = useProjects();
   const project = projects.find((p) => p.id === projectId || p.slug === projectId);
   const [title, setTitle] = useState("");
@@ -207,7 +208,14 @@ export default function WorkPackageCanvas({ projectId, taskId }: { projectId: st
               </>}
             {appliedVersion !== null && <p className="mt-4 text-sm text-[#027A48]">
               Saved as version {appliedVersion}.{" "}
-              <Link href={`${V2}/projects/${projectId}/workspace/${taskId}`} className="font-medium text-blue">Open workspace</Link>
+              {/* A button with router.push, not a Link: the Link here rendered the right href
+                  (same as the working one on the work package overview) yet did not navigate after
+                  approval in the live test, and no click interceptor, middleware or rewrite explains
+                  it — so this uses the same imperative navigation the overview already relies on
+                  after its own actions. */}
+              <button type="button"
+                onClick={() => router.push(`${V2}/projects/${projectId}/workspace/${taskId}`)}
+                className="font-medium text-blue underline">Open workspace</button>
             </p>}
             {applyError && <p role="alert" className="mt-4 text-sm text-[#B42318]">{applyError}</p>}
           </section>

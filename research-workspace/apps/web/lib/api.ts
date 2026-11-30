@@ -212,6 +212,7 @@ export const api = {
     charter: ProjectDraft;
     work_packages: { title: string; brief: string; lead?: string; due?: string }[];
     insights?: ProjectInsights;
+    intake_qa?: { question: string; answer: string }[];
   }) => call<Project & { work_packages: { id: string; title: string }[] }>("/projects/complete", json(body)),
   /** The people directory. Inactive people are included only when asked for. */
   people: (includeInactive = false) =>

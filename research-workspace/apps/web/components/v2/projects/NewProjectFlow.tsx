@@ -18,9 +18,11 @@ import {
   LIST_LIMITS,
   applyIntakePatch,
   isBlankValue,
+  parseIntakeAnswers,
   PROJECT_SECTIONS,
   ROW_LIMITS,
   charterOverLimits,
+  type IntakeQA,
   type IntakeResponse,
   type ProjectDraft,
   type ProjectInsights,
@@ -90,6 +92,14 @@ function textValue(v: unknown) { return typeof v === "string" ? v : ""; }
 function nameFrom(prompt: string) {
   const cleaned = prompt.trim().replace(/[.?!][\s\S]*$/, "").replace(/^(please\s+)?(investigate|assess|evaluate|explore|study|analy[sz]e|research|determine|review)\s+/i, "");
   return cleaned.split(/,|;|\s+(?:for|in|at|across|within)\s+/i)[0].trim().split(/\s+/).slice(0, 7).map((w) => w[0]?.toUpperCase() + w.slice(1)).join(" ");
+}
+
+/** What the Sources step searches for first. The project NAME is only a 7-word truncation of the idea
+    (see nameFrom), so it must never win: as a query it matched stray words ("check" -> compliance /
+    drug checking). The charter objective is the topical summary; the raw idea is next; the name is
+    only a last resort. The user can still edit the query in the search box. */
+export function defaultSourceQuery(draft: Pick<ProjectDraft, "name" | "objective" | "background">, prompt: string): string {
+  return draft.objective.trim() || prompt.trim() || draft.background.trim() || draft.name.trim();
 }
 
 function Stepper({ active, onSelect, completed }: { active: number; onSelect: (i: number) => void; completed: number[] }) {
@@ -175,6 +185,9 @@ export default function NewProjectFlow() {
   const [questions, setQuestions] = useState<ProjectQuestion[]>([]);
   const [round, setRound] = useState(0);
   const [asked, setAsked] = useState<string[]>([]);
+  // The setup questions the user actually answered, kept so the project is created with them
+  // (the server stores them as a "Project setup" chat thread, shown on the canvas).
+  const [intakeQa, setIntakeQa] = useState<IntakeQA[]>([]);
   const [suggested, setSuggested] = useState<string[]>([]);
   // A field shows the AI tag only while it holds a value; empty fields never show it (also for drafts saved earlier).
   const aiTagged = (key: string) => suggested.includes(key) && !isBlankValue((draft as unknown as Record<string, unknown>)[key]);
@@ -206,16 +219,20 @@ export default function NewProjectFlow() {
   const [discovered, setDiscovered] = useState<DiscoveredPaper[]>([]);
   const [selectedSources, setSelectedSources] = useState<DiscoveredPaper[]>([]);
   const [sourceSearching, setSourceSearching] = useState(false);
+  // Live status while a search runs: the endpoint is one POST with no streaming, so the elapsed
+  // time is shown instead of a frozen "Searching…" (see searchSources).
+  const [sourceStatus, setSourceStatus] = useState("");
   const [sourceError, setSourceError] = useState("");
   const [sourcesSkipped, setSourcesSkipped] = useState(false);
   const [sourceAttachError, setSourceAttachError] = useState("");
   const [sourceScope, setSourceScope] = useState<"all" | "selected">("all");
   const [sourceWpIndexes, setSourceWpIndexes] = useState<number[]>([]);
-  // Prefill the source search with the project idea / draft title the first time setup opens.
+  // Prefill the source search with the project idea / charter objective the first time setup opens.
+  // The name is only a last resort: it is a truncation of the idea, not the topic (see defaultSourceQuery).
   useEffect(() => {
     if (phase === "setup" && !sourceQuerySeeded.current) {
       sourceQuerySeeded.current = true;
-      setSourceQuery(draft.name || draft.objective || prompt);
+      setSourceQuery(defaultSourceQuery(draft, prompt));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
@@ -257,13 +274,15 @@ export default function NewProjectFlow() {
     // so a long brief cannot block saving the charter.
     const initial: ProjectDraft = { ...EMPTY_PROJECT_DRAFT, name: nameFrom(text), background: text.slice(0, FIELD_LIMITS.background) };
     const first = { from: "user" as const, text: full };
-    setDraft(initial); setMessages([first]); setPhase("chat"); setRound(0); setAsked([]); setSuggested([]); setQuestions([]);
+    setDraft(initial); setMessages([first]); setPhase("chat"); setRound(0); setAsked([]); setIntakeQa([]); setSuggested([]); setQuestions([]);
     await runIntake("start", full, [first], initial, 0);
   };
 
   const answerQuestions = (text: string) => {
     const user = { from: "user" as const, text };
     const next = [...messages, user]; setMessages(next); setAsked(questions.map((q) => q.question)); setQuestions([]);
+    // Keep the answered pairs for project creation; unanswered questions never reach this submit.
+    setIntakeQa((old) => [...old, ...parseIntakeAnswers(text)]);
     // The AI must fill every required value it can from the answers, and ask about the rest.
     void runIntake("answer", `${text}${stillRequired()}`, next, draft, round);
   };
@@ -355,16 +374,21 @@ export default function NewProjectFlow() {
   /** Sources step: search scholarly papers for the project idea, before any project exists. */
   const sourceKey = (p: DiscoveredPaper) => p.doi || p.title;
   const searchSources = async () => {
-    const q = sourceQuery.trim() || draft.name || draft.objective;
+    const q = sourceQuery.trim() || defaultSourceQuery(draft, prompt);
     if (!q) return;
     setSourceSearching(true); setSourceError("");
+    // One POST, no streaming: show the elapsed time so the wait is honest instead of a frozen "Searching…".
+    const started = Date.now();
+    const showElapsed = () => setSourceStatus(`Searching scholarly sources… (${Math.floor((Date.now() - started) / 1000)}s — usually just a few seconds)`);
+    showElapsed();
+    const timer = window.setInterval(showElapsed, 1000);
     try {
       const res = await api.discoverStandalone(q, { top_n: 8 });
       setDiscovered(res.papers ?? []);
       if (!res.papers?.length) setSourceError("No papers found for that question. Try different words.");
     } catch (e) {
       setSourceError(e instanceof Error ? e.message : "Source search failed.");
-    } finally { setSourceSearching(false); }
+    } finally { window.clearInterval(timer); setSourceStatus(""); setSourceSearching(false); }
   };
   const toggleSource = (paper: DiscoveredPaper) => {
     setSourcesSkipped(false);
@@ -390,7 +414,9 @@ export default function NewProjectFlow() {
     }));
     try {
       // The project is saved straight away; nothing here waits for the AI.
-      const project = await api.createProjectComplete({ name: draft.name, mode: draft.mode, meta, charter: draft, work_packages });
+      // intake_qa travels in the declared body type; the server stores it as the setup thread.
+      const completeBody = { name: draft.name, mode: draft.mode, meta, charter: draft, work_packages, intake_qa: intakeQa };
+      const project = await api.createProjectComplete(completeBody);
       const uploads = [...pdfs.map((file) => api.upload(project.id, file)), ...images.map((file) => api.uploadProjectAttachment(project.id, file))];
       const results = await Promise.allSettled(uploads);
       const failed = results.filter((r) => r.status === "rejected").length;
@@ -572,10 +598,11 @@ export default function NewProjectFlow() {
           placeholder="What should the sources be about?"
           onChange={(e) => { setSourceQuery(e.target.value); setSourcesSkipped(false); }}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void searchSources(); } }} />
-        <button type="button" onClick={() => void searchSources()} disabled={sourceSearching || !(sourceQuery.trim() || draft.name || draft.objective)}
+        <button type="button" onClick={() => void searchSources()} disabled={sourceSearching || !((sourceQuery.trim() || defaultSourceQuery(draft, prompt)))}
           className="rounded-[10px] bg-blue px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{sourceSearching ? "Searching…" : "Search sources"}</button>
         <button type="button" onClick={skipSources} className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2.5 text-sm font-medium text-[#344054]">Skip — no sources yet</button>
       </div>
+      {sourceSearching && sourceStatus && <p role="status" className="text-sm text-[#667085]">{sourceStatus}</p>}
       {sourcesSkipped && <p role="status" className="text-sm text-[#667085]">Skipped — no sources will be attached. You can add them later from a work package.</p>}
       {sourceError && <p role="alert" className="text-sm text-[#B42318]">{sourceError}</p>}
       {selectedSources.length > 0 && <p role="status" className="text-sm font-medium text-[#101D37]">{selectedSources.length} source{selectedSources.length === 1 ? "" : "s"} selected</p>}

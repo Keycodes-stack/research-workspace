@@ -24,7 +24,6 @@ export default function ProjectOverview({ id }: { id: string }) {
   // before the response arrives is a false empty, not an empty project.
   const [tasks, setTasks] = useState<TaskRow[] | null>(null);
   const [tasksError, setTasksError] = useState("");
-  const [sourceCount, setSourceCount] = useState<number | null>(null);
   const [signalCount, setSignalCount] = useState<number | null>(null);
   const [gates, setGates] = useState<DecisionGate[]>([]);
   const [gateError, setGateError] = useState("");
@@ -107,7 +106,6 @@ export default function ProjectOverview({ id }: { id: string }) {
   useEffect(() => {
     let live = true;
     api.tasks(id).then((rows) => { if (live) setTasks(rows); }).catch((e) => { if (live) setTasksError(e instanceof Error ? e.message : "Could not load work packages."); });
-    api.sources(id).then((rows) => { if (live) setSourceCount(rows.length); }).catch(() => { if (live) setSourceCount(null); });
     api.signals(id).then((rows) => { if (live) setSignalCount(rows.length); }).catch(() => { if (live) setSignalCount(null); });
     api.projectGates(id).then((rows) => { if (live) setGates(rows); }).catch(() => { if (live) setGates([]); });
     return () => { live = false; };
@@ -129,6 +127,21 @@ export default function ProjectOverview({ id }: { id: string }) {
   const insights = asInsights(project?.meta?.insights);
   const packages: WorkPackage[] = (tasks ?? []).map(workPackage);
   const priority = priorityChip(text("priority"));
+  /**
+   * ONE definition for the header numbers, the same derivation GET /projects already uses
+   * (list_projects): a finished run counts 100, the rest keep their stored progress, averaged
+   * over the work packages; null (shown as "—") when there are none yet or the runs have not
+   * loaded — before the first evidence response the stored values stand, never a guess.
+   * Sources is the same count the table below shows per work package: attached + retrieved
+   * papers (task_sources, per work package), summed here. It is NOT the Knowledge Library
+   * count (GET /projects/{id}/sources counts in_library rows only): wizard-attached papers are
+   * stored with in_library=false, so the header read 0 for 2 attached papers, and after the run
+   * it read 10 library papers while the work package reported 12 attached + retrieved.
+   */
+  const projectProgress = tasks === null || !runsLoaded || tasks.length === 0 ? null
+    : Math.round(tasks.reduce((sum, t) => sum + (runStatus[t.id] === "complete" ? 100 : (t.progress ?? 0)), 0) / tasks.length);
+  const projectSources = !runsLoaded ? null
+    : Object.values(sourceCounts).reduce((sum, c) => sum + c.papers + c.uploads, 0);
 
   return <div className="flex min-w-0 flex-1">
     <ProjectsPanel activeId={id} showWorkPackages activeSection="overview" />
@@ -147,9 +160,10 @@ export default function ProjectOverview({ id }: { id: string }) {
             </div>
           </div>
 
-          <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <Stat value={tasks === null ? "—" : String(tasks.length)} label="Work Packages" />
-            <Stat value={sourceCount === null ? "—" : String(sourceCount)} label="Sources" />
+            <Stat value={projectSources === null ? "—" : String(projectSources)} label="Sources" />
+            <Stat value={projectProgress === null ? "—" : `${projectProgress}%`} label="Progress" />
             <Stat value={signalCount === null ? "—" : String(signalCount)} label="Signals" />
             <Stat value={String(gates.length)} label="Decision Gates" />
           </section>

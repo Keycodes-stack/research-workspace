@@ -104,23 +104,27 @@ export default function WorkPackageOverview({ projectId, taskId }: { projectId: 
   const task = tasks?.find((t) => t.id === taskId);
   const wp = task ? workPackage(task) : null;
   /**
-   * What the header shows. The task row never changes when its research finishes (its status is the approval
-   * state, and flipping it to "complete" would lock the sources and block approval), so the research run's
-   * status is the source of truth: a finished run is Complete at 100%, a running one In Progress.
+   * What the header shows, and what the Progress (%) field is seeded from: ONE definition, the same
+   * derivation GET /projects uses (list_projects) — a finished run counts 100, otherwise the stored
+   * progress. The task row never changes when its research finishes (its status is the approval
+   * state, and flipping it to "complete" would lock the sources and block approval), so the research
+   * run's status is the source of truth: a finished run is Complete at 100%, a running one In Progress.
    * Before the evidence response arrives, the stored values stand — never a "Pending" / "0%" guess.
+   * The field is re-seeded only when the stage or the run status changes, so saving a hand-kept value
+   * is not immediately overwritten by the reloaded row.
    */
+  const derivedProgress = research?.status === "complete" ? 100 : (wp?.progress ?? null);
   const displayStatus = research?.status === "complete" ? "Complete"
     : research?.status === "queued" || research?.status === "running" ? "In Progress"
     : research?.status === "failed" ? "Failed" : wp?.status ?? "Pending";
-  const displayProgress = research?.status === "complete" ? "100%"
-    : wp?.progress == null ? "—" : `${wp.progress}%`;
+  const displayProgress = derivedProgress == null ? "—" : `${derivedProgress}%`;
   useEffect(() => {
     if (!wp) return;
     setStageDraft(wp.stage ?? "Discovery");
-    setProgressDraft(String(wp.progress ?? 0));
-    // Only when the stored values change; typing in the form must not be overwritten.
+    setProgressDraft(String(derivedProgress ?? 0));
+    // Only when the stage or the run status changes; typing in the form must not be overwritten.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wp?.stage, wp?.progress]);
+  }, [wp?.stage, research?.status]);
   const saveStage = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setSaving(true); setStageError("");

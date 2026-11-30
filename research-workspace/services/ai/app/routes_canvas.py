@@ -2,8 +2,9 @@
 signal or a Q&A pair from the work package's Ask threads or the project's chat — and the user approves it; only
 the apply endpoint then touches the document, one proposal at a time, under the same optimistic concurrency
 (base_version, 409 on stale) as the document PUT endpoint. Nothing here auto-applies: no background job, no run
-hook, no signal-scan side effect writes to a document. Intake clarifying questions are not persisted anywhere,
-so they never appear here."""
+hook, no signal-scan side effect writes to a document. The setup Q&A is a project chat thread ("Project setup",
+stored at project creation by create_project_complete), so it is read here like any other chat Q&A; a project
+created before that fix has no such thread and simply shows no setup questions."""
 import asyncio
 import json
 import logging
@@ -228,9 +229,9 @@ async def _thread_qa(pool, thread_ids: list[UUID], source: str) -> list[dict]:
 @router.get("/tasks/{task_id}/canvas")
 async def get_canvas(task_id: UUID, user: UUID = Depends(require_user), pool=Depends(get_pool)):
     """Everything the Canvas UI needs in one read-only call: this task's Ask Q&A and the project's chat Q&A
-    as one flat list, newest first (source "ask" for this task's Ask threads, "chat" for project chats),
-    and the project's signals still new or promoted. Intake clarifying questions are
-    not persisted anywhere, so they are not here."""
+    as one flat list, newest first (source "ask" for this task's Ask threads, "chat" for project chats —
+    including the "Project setup" thread the wizard's answered questions are stored in), and the project's
+    signals still new or promoted."""
     task = await task_for_user(pool, task_id, user, "researcher")
     doc = await _document(pool, task_id)
     ask_threads = [r["id"] for r in await pool.fetch(

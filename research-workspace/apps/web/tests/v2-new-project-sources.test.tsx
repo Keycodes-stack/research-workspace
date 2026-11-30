@@ -80,11 +80,11 @@ beforeEach(() => {
 });
 
 describe("Sources step in the new-project wizard", () => {
-  it("renders as the last setup step with the project idea prefilled", async () => {
+  it("renders as the last setup step with the charter objective prefilled", async () => {
     await reachSetup();
     expect(screen.getByRole("heading", { name: /Sources/ })).toBeInTheDocument();
     // The prefill lands via an effect when setup opens, so wait for it rather than asserting the first paint.
-    await waitFor(() => expect(screen.getByLabelText("Search for sources")).toHaveValue("Solid-state Batteries"));
+    await waitFor(() => expect(screen.getByLabelText("Search for sources")).toHaveValue("Decide whether solid-state batteries are viable for EVs by 2030."));
     expect(screen.getByRole("button", { name: "Skip — no sources yet" })).toBeInTheDocument();
   });
 
@@ -94,7 +94,7 @@ describe("Sources step in the new-project wizard", () => {
     vi.mocked(api.ingestSelected).mockResolvedValue({ sources: [{ source_id: "src-1", title: PAPER.title, doi: PAPER.doi, status: "ingested" }], skipped: [] });
     fireEvent.click(screen.getByRole("button", { name: "Search sources" }));
     await screen.findByText(PAPER.title);
-    expect(api.discoverStandalone).toHaveBeenCalledWith("Solid-state Batteries", { top_n: 8 });
+    expect(api.discoverStandalone).toHaveBeenCalledWith("Decide whether solid-state batteries are viable for EVs by 2030.", { top_n: 8 });
     fireEvent.click(screen.getByLabelText(/Solid-state electrolytes for electric vehicles/));
     expect(screen.getByText("1 source selected")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Create project" }));
