@@ -24,6 +24,7 @@ from .evidence import (
     FINDINGS_HEADING, REFERENCES_HEADING, _plain, _section_end,
     _sfdt_heading_level, _sfdt_paragraph, _sfdt_text,
 )
+from .evidence_filing import build_sfdt_finding_paragraph, extract_cite_id, file_claim
 from .governance import Meter, audit, check_budget
 from .orchestration.schema import ParseError, extract_json
 from .routes_signals import signal_for_user
@@ -471,9 +472,13 @@ def _sfdt_section_end(blocks: list, start: int) -> int:
     return len(blocks)
 
 
-def _apply_sfdt(body: str, proposal: ProposalIn) -> str | None:
+def _apply_sfdt(body: str, proposal: ProposalIn, finding_item_id: UUID | None = None) -> str | None:
     """Long-form SFDT only (sections/blocks/inlines). The editor's optimized form (sec/b/i) is refused with
-    None, as is any shape sync_sfdt_findings cannot handle — the document is left untouched."""
+    None, as is any shape sync_sfdt_findings cannot handle — the document is left untouched.
+    When finding_item_id is given, an append_finding writes the finding as a proper SFDT hyperlink field
+    to that evidence item (evidence_filing.build_sfdt_finding_paragraph, the editor's own field shape)
+    instead of plain text; insert_section / replace_section never take a link, and without an item id the
+    append is plain text exactly as before."""
     try:
         doc = json.loads(body or "null")
         if not isinstance(doc, dict) or not isinstance(doc.get("sections"), list) or not doc["sections"]:
@@ -487,6 +492,8 @@ def _apply_sfdt(body: str, proposal: ProposalIn) -> str | None:
     paras = [_sfdt_paragraph(p) for p in text.replace("\r\n", "\n").split("\n\n") if p.strip()] or \
         [_sfdt_paragraph(text)]
     if mode == "append_finding":
+        block = (build_sfdt_finding_paragraph(text, finding_item_id)
+                 if finding_item_id is not None else _sfdt_paragraph(text, bullet=True))
         # Same in-place Findings handling as sync_sfdt_findings, but appending one line instead of replacing.
         for section in doc["sections"]:
             blocks = section["blocks"]
@@ -494,10 +501,10 @@ def _apply_sfdt(body: str, proposal: ProposalIn) -> str | None:
             if at is None:
                 continue
             end = _sfdt_section_end(blocks, at)
-            section["blocks"] = blocks[:end] + [_sfdt_paragraph(text, bullet=True)] + blocks[end:]
+            section["blocks"] = blocks[:end] + [block] + blocks[end:]
             return json.dumps(doc)
         blocks = doc["sections"][0]["blocks"]
-        blocks.extend([_sfdt_heading_block(FINDINGS_HEADING, 2), _sfdt_paragraph(text, bullet=True)])
+        blocks.extend([_sfdt_heading_block(FINDINGS_HEADING, 2), block])
         return json.dumps(doc)
     if mode == "insert_section":
         blocks = doc["sections"][0]["blocks"]
@@ -545,7 +552,23 @@ async def apply_proposal(task_id: UUID, body: ApplyIn, user: UUID = Depends(requ
         if rich_text(doc["body"]) and not rich_text(new_body):
             raise HTTPException(409, "This save would erase the document's text. Reload the document and try again.")
     elif fmt == "sfdt":
-        new_body = _apply_sfdt(doc["body"], proposal)
+        # append_finding only: a [cite: <chunk-id>] marker in the proposed text is a follow-up claim
+        # citing a chunk, not an evidence item — file it first, so the finding arrives WITH its
+        # evidence hyperlink. Filing never blocks the apply: when there is no citation, the chunk
+        # cannot be resolved, or filing fails, the finding is appended as plain text exactly as
+        # before. No task_sources write: the project's mode does not gate on it (open_discovery
+        # reads the project's sources; see evidence_filing).
+        finding_item_id = None
+        if proposal.apply_mode == "append_finding":
+            chunk_id = extract_cite_id(proposal.proposed_text)
+            if chunk_id is not None:
+                try:
+                    finding_item_id = await file_claim(pool, task_id, proposal.proposed_text, chunk_id)
+                except Exception:
+                    log.warning("canvas apply: filing evidence for task %s failed; appending plain text",
+                                task_id)
+                    finding_item_id = None
+        new_body = _apply_sfdt(doc["body"], proposal, finding_item_id)
         if new_body is None:
             raise HTTPException(
                 422, "the document is in the editor's optimized form or a shape that cannot be edited safely; "
