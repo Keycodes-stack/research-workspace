@@ -16,14 +16,23 @@ vi.mock("@syncfusion/ej2-tailwind3-theme/styles/document-editor-container/index.
 const sf = vi.hoisted(() => {
   const listeners: Record<string, (...args: never[]) => void> = {};
   const hyperlinkCalls: Array<{ address: string; displayText?: string; remove: boolean; isBookmark?: boolean }> = [];
-  const state = { selectionText: "", searchText: "", fieldCode: null as string | null, removeHyperlinkCalls: 0 };
+  const state = { selectionText: "", searchText: "", fieldCode: null as string | null, removeHyperlinkCalls: 0,
+    /* Tests control what the search can find: null = every non-empty string is
+       found (the old behaviour); a set = only its members are found. Tests can
+       also make the search / the hyperlink insert throw for chosen strings, to
+       prove one finding's failure does not abort the rest. */
+    findable: null as Set<string> | null, throwOnSearch: new Set<string>(), throwOnInsert: new Set<string>() };
   const searchResults = {
     length: 0,
     index: 0,
     navigate: () => { state.selectionText = state.searchText; },
   };
   const search = {
-    findAll: (text: string) => { state.searchText = text; searchResults.length = text ? 1 : 0; },
+    findAll: (text: string) => {
+      if (state.throwOnSearch.has(text)) throw new Error("search failed");
+      state.searchText = text;
+      searchResults.length = state.findable === null ? (text ? 1 : 0) : (state.findable.has(text) ? 1 : 0);
+    },
     clearSearchHighlight: () => {},
     searchResults,
   };
@@ -41,6 +50,7 @@ const sf = vi.hoisted(() => {
   };
   const editor = {
     insertHyperlinkInternal: (address: string, displayText?: string, remove?: boolean, isBookmark?: boolean) => {
+      if (state.throwOnInsert.has(address)) throw new Error("insert failed");
       hyperlinkCalls.push({ address, displayText, remove: remove ?? false, isBookmark });
     },
     removeHyperlink: () => { state.removeHyperlinkCalls += 1; },
@@ -65,6 +75,9 @@ const sf = vi.hoisted(() => {
   return { listeners, hyperlinkCalls, state, documentEditor };
 });
 const captured = vi.hoisted(() => ({ props: null as Record<string, unknown> | null }));
+/* The evidence items the mocked api returns; tests set this per test (default
+   [item1, item2], set in beforeEach once the fixtures below exist). */
+const evidence = vi.hoisted(() => ({ items: [] as EvidenceItem[] }));
 
 vi.mock("@syncfusion/ej2-react-documenteditor", () => {
   const FakeContainer = React.forwardRef((props: Record<string, unknown>, ref: React.Ref<unknown>) => {
@@ -105,7 +118,7 @@ const item2: EvidenceItem = {
 vi.mock("@/lib/api", () => ({
   api: {
     workPackageDocument: vi.fn(async () => ({ format: "sfdt", body: "sfdt-doc", version: 1, title: "WP doc", ai_drafted: false })),
-    taskEvidence: vi.fn(async () => ({ run: null, items: [item1, item2] })),
+    taskEvidence: vi.fn(async () => ({ run: null, items: evidence.items })),
     saveWorkPackageDocument: vi.fn(async () => ({ version: 2 })),
   },
   getToken: () => "t", setToken: () => {}, consumeTokenFragment: () => {}, ApiError: class extends Error {},
@@ -120,6 +133,10 @@ beforeEach(() => {
   sf.state.searchText = "";
   sf.state.fieldCode = null;
   sf.state.removeHyperlinkCalls = 0;
+  sf.state.findable = null;
+  sf.state.throwOnSearch.clear();
+  sf.state.throwOnInsert.clear();
+  evidence.items = [item1, item2];
   sf.documentEditor.useCtrlClickToFollowHyperlink = true;
 });
 
@@ -207,6 +224,72 @@ describe("Findings inside the document open the right sidebar", () => {
     render(<DocEditor taskId="t1" projectId="p1" />);
     await waitFor(() => expect(sf.hyperlinkCalls).toHaveLength(2));
     expect(sf.state.removeHyperlinkCalls).toBe(0);
+  });
+
+  it("one finding's search throwing does not stop later findings from being linked", async () => {
+    /* Every search string for item1 throws (exact claim, both `[cite: …]`
+       spellings; its stripped claim is the claim itself, its claim is too
+       short for a substring candidate) — item2 must still be linked. */
+    sf.state.throwOnSearch.add("Aluminium reduces chassis mass.");
+    sf.state.throwOnSearch.add("[cite: e1]");
+    sf.state.throwOnSearch.add("[cite:e1]");
+    render(<DocEditor taskId="t1" projectId="p1" />);
+    await waitFor(() => expect(sf.hyperlinkCalls).toHaveLength(1));
+    expect(sf.hyperlinkCalls[0].address).toContain("evidence-e2");
+    expect(sf.hyperlinkCalls[0].displayText).toBe("Steel is cheaper per kilogram.");
+  });
+
+  it("one finding's hyperlink insert throwing does not stop later findings from being linked", async () => {
+    sf.state.throwOnInsert.add('evidence-e1" \\o "View evidence');
+    render(<DocEditor taskId="t1" projectId="p1" />);
+    await waitFor(() => expect(sf.hyperlinkCalls).toHaveLength(1));
+    expect(sf.hyperlinkCalls[0].address).toContain("evidence-e2");
+  });
+
+  it("links a finding when only its [cite: id] marker is in the document", async () => {
+    /* The exact claim is absent; the `[cite: e1]` marker is present. The
+       marker itself — text that belongs to this item only — is what gets
+       linked, and the document text is not rewritten. */
+    sf.state.findable = new Set(["[cite: e1]", "Steel is cheaper per kilogram."]);
+    render(<DocEditor taskId="t1" projectId="p1" />);
+    await waitFor(() => expect(sf.hyperlinkCalls).toHaveLength(2));
+    expect(sf.hyperlinkCalls[0]).toEqual({ address: 'evidence-e1" \\o "View evidence', displayText: "[cite: e1]", remove: false, isBookmark: true });
+    expect(sf.hyperlinkCalls[1].displayText).toBe("Steel is cheaper per kilogram.");
+  });
+
+  it("links a finding from the opening substring when the claim was reworded", async () => {
+    const longItem: EvidenceItem = {
+      ...item1, id: "e3", evidence_id: "Evidence 003",
+      claim_text: "A unified ALEM protocol (Accuracy, Latency, Energy, and Memory) is proposed and instantiated on representative models from 1 to 4 billion parameters to reveal practical trade-offs.",
+    };
+    const head = longItem.claim_text.slice(0, 60);
+    /* Only the opening of the claim survives in the document (the tail was
+       reworded): both the raw 60-char head and its word-boundary cut are
+       findable, so the test does not depend on which cut the code picks. */
+    sf.state.findable = new Set([head, head.slice(0, head.lastIndexOf(" ")), "Steel is cheaper per kilogram."]);
+    evidence.items = [longItem, item2];
+    render(<DocEditor taskId="t1" projectId="p1" />);
+    await waitFor(() => expect(sf.hyperlinkCalls).toHaveLength(2));
+    expect(sf.hyperlinkCalls[0].address).toContain("evidence-e3");
+    expect(sf.hyperlinkCalls[0].isBookmark).toBe(true);
+    /* The linked text is a verbatim opening of the claim — never the stored
+       claim rewritten into the document. */
+    expect(longItem.claim_text.startsWith(sf.hyperlinkCalls[0].displayText ?? "")).toBe(true);
+    expect(sf.hyperlinkCalls[0].displayText?.length ?? 0).toBeGreaterThanOrEqual(30);
+    expect(sf.hyperlinkCalls[0].displayText?.length ?? 0).toBeLessThanOrEqual(60);
+  });
+
+  it("links a finding whose claim carries a leading bullet and a trailing [n] reference", async () => {
+    const artifactItem: EvidenceItem = {
+      ...item1, claim_text: "• Aluminium reduces chassis mass. [3]",
+    };
+    /* The stored claim (bullet + `[3]`) is absent; the claim with those
+       artefacts stripped is present. */
+    sf.state.findable = new Set(["Aluminium reduces chassis mass.", "Steel is cheaper per kilogram."]);
+    evidence.items = [artifactItem, item2];
+    render(<DocEditor taskId="t1" projectId="p1" />);
+    await waitFor(() => expect(sf.hyperlinkCalls).toHaveLength(2));
+    expect(sf.hyperlinkCalls[0]).toEqual({ address: 'evidence-e1" \\o "View evidence', displayText: "Aluminium reduces chassis mass.", remove: false, isBookmark: true });
   });
 });
 

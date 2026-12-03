@@ -159,3 +159,86 @@ def test_long_form_sfdt_is_still_accepted_and_junk_still_refused():
     for bad in ["", "not json", "{}", _json.dumps({"sections": "x"}), _json.dumps({"sec": "x"})]:
         with _pytest.raises(ValueError):
             validate_sfdt(bad)
+
+
+# A finding link in the editor is a hyperlink field: a field-code inline carrying
+# ' HYPERLINK \\l "evidence-<id>" \\o "View evidence" ', a fieldType separator inline,
+# the display-text inline, then a fieldType end inline. The field code is editor
+# machinery, not document text, so sfdt_paragraphs must drop it and keep the display text.
+_FIELD_CODE = ' HYPERLINK \\l "evidence-e1" \\o "View evidence" '
+
+
+def _linked_paragraph_long():
+    return {"inlines": [
+        {"fieldType": 0},
+        {"text": _FIELD_CODE},
+        {"fieldType": 1},
+        {"text": "Aluminium reduces chassis mass."},
+        {"fieldType": 2},
+    ]}
+
+
+def _linked_paragraph_optimized():
+    return {"i": [
+        {"ft": 0},
+        {"tlp": _FIELD_CODE},
+        {"ft": 1},
+        {"tlp": "Aluminium reduces chassis mass."},
+        {"ft": 2},
+    ]}
+
+
+def test_sfdt_hyperlink_field_code_is_skipped_and_display_text_kept():
+    from app.word_export import sfdt_paragraphs
+    long_form = _json.dumps({"sections": [{"blocks": [_linked_paragraph_long()]}]})
+    assert sfdt_paragraphs(long_form) == ["Aluminium reduces chassis mass."]
+    optimized = _json.dumps({"sec": [{"b": [_linked_paragraph_optimized()]}]})
+    assert sfdt_paragraphs(optimized) == ["Aluminium reduces chassis mass."]
+    # Surrounding plain text is kept, and the field code leaves no trace or gap.
+    mixed = _json.dumps({"sections": [{"blocks": [{"inlines": [
+        {"text": "See "},
+        {"text": _FIELD_CODE},
+        {"fieldType": 1},
+        {"text": "Aluminium reduces chassis mass."},
+        {"fieldType": 2},
+        {"text": " for details."},
+    ]}]}]})
+    assert sfdt_paragraphs(mixed) == ["See Aluminium reduces chassis mass. for details."]
+
+
+def test_sfdt_paragraph_without_fields_is_unchanged():
+    from app.word_export import sfdt_paragraphs
+    long_form = _json.dumps({"sections": [{"blocks": [
+        {"inlines": [{"text": "Solid-state cells use a ceramic electrolyte."}]},
+        {"inlines": [{"text": "Plain text, no links at all."}]},
+    ]}]})
+    assert sfdt_paragraphs(long_form) == [
+        "Solid-state cells use a ceramic electrolyte.",
+        "Plain text, no links at all.",
+    ]
+    optimized = _json.dumps({"sec": [{"b": [
+        {"i": [{"tlp": "Solid-state cells use a ceramic electrolyte."}]},
+        {"i": [{"tlp": "Plain text, no links at all."}]},
+    ]}]})
+    assert sfdt_paragraphs(optimized) == [
+        "Solid-state cells use a ceramic electrolyte.",
+        "Plain text, no links at all.",
+    ]
+
+
+def test_sfdt_fieldtype_inlines_carry_no_text():
+    # Begin/separator/end inlines have no text of their own, so a paragraph of only
+    # field markers contributes an empty line and nothing else.
+    from app.word_export import sfdt_paragraphs
+    body = _json.dumps({"sections": [{"blocks": [
+        {"inlines": [{"fieldType": 0}, {"fieldType": 1}, {"fieldType": 2}]},
+    ]}]})
+    assert sfdt_paragraphs(body) == [""]
+
+
+def test_sfdt_docx_export_excludes_hyperlink_field_code():
+    from app.word_export import build_rich_package_docx
+    body = _json.dumps({"sections": [{"blocks": [_linked_paragraph_long()]}]})
+    text = _text(build_rich_package_docx("WP", body, "Project", "sfdt"))
+    assert "Aluminium reduces chassis mass." in text
+    assert "HYPERLINK" not in text and "evidence-e1" not in text and "View evidence" not in text

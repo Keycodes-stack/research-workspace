@@ -59,6 +59,59 @@ function safeJson(text: string): unknown {
   }
 }
 
+/* Finding-link fallback matching (see applyFindingLinks). The document text is
+   rarely the stored claim verbatim: the AI draft rewords claims, appends a
+   `[cite: <id>]` marker, or the paragraph carries a leading bullet and a
+   baked-in field-code prefix / trailing `[n]` reference. Each candidate below
+   is a verbatim string from (or derived only from) the finding itself, so a
+   hit can only ever link text that belongs to that finding — never a fuzzy or
+   neighbouring match. Candidates are tried most-specific first. */
+const FINDING_SUBSTRING_LEN = 60;
+const FINDING_MIN_SUBSTRING_LEN = 30;
+
+/** Drop leading bullet/list markers, a baked-in `HYPERLINK ...` field-code
+    prefix, and a trailing `[cite: ...]` / `[n]` citation suffix. */
+function stripFindingArtifacts(claim: string): string {
+  return claim
+    .replace(/^[\s•·\-–—*]+/, "")
+    .replace(/^HYPERLINK\s+\\l\s+"[^"]*"\s*(\\o\s+"[^"]*")?\s*/i, "")
+    .replace(/\s*\[cite:[^\]]*\]\s*$/i, "")
+    .replace(/\s*\[\d+\]\s*$/, "")
+    .trim();
+}
+
+/** The opening of the claim, cut at a word boundary — distinctive enough to
+    identify the finding (≥30 chars) while surviving a reworded tail. Empty
+    for short claims, where the claim itself is already the search string. */
+function findingSubstring(claim: string): string {
+  if (claim.length <= FINDING_SUBSTRING_LEN) return "";
+  const head = claim.slice(0, FINDING_SUBSTRING_LEN);
+  const cut = head.lastIndexOf(" ");
+  const sub = (cut >= FINDING_MIN_SUBSTRING_LEN ? head.slice(0, cut) : head).trim();
+  return sub.length >= FINDING_MIN_SUBSTRING_LEN ? sub : "";
+}
+
+/** Ordered verbatim search strings for one finding: the exact claim, then the
+    `[cite: <id>]` marker (unique to this item), then the claim with leading
+    bullet / field-code / trailing-citation artefacts stripped, then its
+    opening substring. */
+function findingSearchCandidates(item: EvidenceItem): string[] {
+  const claim = item.claim_text?.trim() ?? "";
+  if (!claim) return [];
+  const stripped = stripFindingArtifacts(claim);
+  const out: string[] = [];
+  const push = (text: string) => {
+    const value = text.trim();
+    if (value && !out.includes(value)) out.push(value);
+  };
+  push(claim);
+  push(`[cite: ${item.id}]`);
+  push(`[cite:${item.id}]`);
+  push(stripped);
+  push(findingSubstring(stripped));
+  return out;
+}
+
 /** Word-style document editor (Syncfusion) with the Figma comments panel and dark rail. The document is saved to the
  *  work package through the API, in the editor's own format (format "sfdt"). */
 export default function DocEditor({ taskId, projectId }: { taskId: string; projectId: string }) {
@@ -286,7 +339,15 @@ export default function DocEditor({ taskId, projectId }: { taskId: string; proje
      open. A claim already carrying a stale finding link from before this fix
      (a `#evidence-<id>` field saved in the document) has that field removed
      first, so the old address can never fire the dialog again; any other
-     hyperlink on the text is left alone. */
+     hyperlink on the text is left alone.
+     The exact claim often is not in the document verbatim (reworded by the AI
+     draft, a `[cite: <id>]` suffix, a leading bullet / field-code prefix, a
+     trailing `[n]`), so when it is not found the fallbacks in
+     findingSearchCandidates are tried in order and the text actually found is
+     what gets linked — the display text is the found string, never the stored
+     claim, so the document text is never rewritten. Each finding is linked in
+     its own try/catch, so one item's error (a search or insert throwing) can
+     never abort linking for the remaining findings. */
   const applyFindingLinks = async () => {
     let items: EvidenceItem[] = [];
     try {
@@ -298,38 +359,61 @@ export default function DocEditor({ taskId, projectId }: { taskId: string; proje
     itemsRef.current = items;
     const e = de();
     if (!e) return;
+    /* Locate one candidate string and leave the selection on it. A throw from
+       the search itself is reported as "not found" so the next candidate (and,
+       for a later finding, the next item) is still tried. */
+    const locate = (text: string): boolean => {
+      e.search.findAll(text);
+      const results = e.search.searchResults;
+      if (!results || results.length === 0) return false;
+      results.index = 0;
+      results.navigate();
+      return true;
+    };
     try {
       for (const item of items) {
-        const claim = item.claim_text?.trim();
-        if (!claim) continue;
-        e.search.findAll(claim);
-        const results = e.search.searchResults;
-        if (!results || results.length === 0) continue;
-        results.index = 0;
-        results.navigate();
-        const stale = e.selection.getHyperlinkField();
-        if (stale) {
-          try {
-            if (e.selection.getFieldCode(stale).includes("evidence-")) {
-              e.editor.removeHyperlink();
-              /* removal moves the caret — find the claim text again */
-              e.search.findAll(claim);
-              if (!e.search.searchResults || e.search.searchResults.length === 0) continue;
-              e.search.searchResults.index = 0;
-              e.search.searchResults.navigate();
+        try {
+          let found: string | null = null;
+          for (const candidate of findingSearchCandidates(item)) {
+            try {
+              if (locate(candidate)) {
+                found = candidate;
+                break;
+              }
+            } catch {
+              /* this candidate cannot be searched — try the next one */
             }
-          } catch {
-            /* a stale link we cannot remove stays; the new link is still applied */
           }
+          if (!found) continue;
+          const stale = e.selection.getHyperlinkField();
+          if (stale) {
+            try {
+              if (e.selection.getFieldCode(stale).includes("evidence-")) {
+                e.editor.removeHyperlink();
+                /* removal moves the caret — find the same text again */
+                if (!locate(found)) continue;
+              }
+            } catch {
+              /* a stale link we cannot remove stays; the new link is still applied */
+            }
+          }
+          /* isBookmark=true writes `HYPERLINK \l "evidence-<id>"`; the screen tip is
+             appended the same way insertHyperlink builds it (`" \o "View evidence"`).
+             Display text is the text actually found, so the link never rewrites
+             the document (exact claim, `[cite: id]` marker, stripped claim, or
+             opening substring alike). */
+          e.editor.insertHyperlinkInternal(`evidence-${item.id}" \\o "View evidence`, found, false, true);
+        } catch {
+          /* one finding failing to link must not stop the remaining findings */
         }
-        /* isBookmark=true writes `HYPERLINK \l "evidence-<id>"`; the screen tip is
-           appended the same way insertHyperlink builds it (`" \o "View evidence"`). */
-        e.editor.insertHyperlinkInternal(`evidence-${item.id}" \\o "View evidence`, claim, false, true);
       }
-      e.search.clearSearchHighlight();
-      e.selection.moveToDocumentStart();
-    } catch {
-      /* a claim the search cannot locate simply stays plain text */
+    } finally {
+      try {
+        e.search.clearSearchHighlight();
+        e.selection.moveToDocumentStart();
+      } catch {
+        /* editor already gone — linking is done either way */
+      }
     }
   };
 

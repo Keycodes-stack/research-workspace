@@ -256,6 +256,12 @@ def sfdt_paragraphs(body: str) -> list[str]:
         if isinstance(node, dict):
             text = node.get("text", node.get("tlp"))
             if isinstance(text, str):
+                # A hyperlink field-code inline (" HYPERLINK \l \"evidence-<id>\" \o \"View evidence\" ")
+                # is editor machinery, not document text: the display text lives in the inline after the
+                # field separator, so the field code itself is skipped. The fieldType begin/separator/end
+                # inlines carry no text, so they already contribute nothing.
+                if text.strip() == "HYPERLINK" or text.strip().startswith("HYPERLINK "):
+                    return ""
                 return text
             return "".join(text_of(child) for child in _sfdt_key(node, "inlines", "i") or [])
         return ""
