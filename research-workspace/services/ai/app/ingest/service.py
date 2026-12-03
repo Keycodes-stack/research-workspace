@@ -173,12 +173,15 @@ async def build_session_sources(
             await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", sid)
             return SourceResult(sid, p.doi, p.title, "failed", 0, note + "no text available")
 
-    async def one(p: Paper) -> SourceResult:
+    async def one(p: Paper) -> SourceResult | None:
         # A stalled paper must not freeze the batch: it gets its own deadline, and a paper that misses
         # it is recorded failed like any other paper failure, so gather() completes and the run continues
-        # with the papers that stored. Only the per-paper timeout is caught here: an outer cancellation
-        # (the run being cancelled, or the run timeout) raises CancelledError, which must keep
-        # propagating so the run itself stops instead of limping on paper by paper.
+        # with the papers that stored. This holds even for a paper that never got a store slot (all
+        # slots held by stalled papers, or its INSERT stalled): its timeout is recorded as a failed
+        # source instead of raising, because one slow paper must never sink the whole run with a bare
+        # TimeoutError. Only the per-paper timeout is caught here: an outer cancellation (the run being
+        # cancelled, or the run timeout) raises CancelledError, which must keep propagating so the run
+        # itself stops instead of limping on paper by paper.
         # Honest limit: wait_for cannot stop a sync embedding thread already running (to_thread) or a
         # boto3 call inside one — the await is cancelled promptly, but the thread finishes in the
         # background. The run still ends on time and frees its slot; the thread cannot block a retry.
@@ -188,9 +191,33 @@ async def build_session_sources(
         except asyncio.TimeoutError:
             sid = state.get("sid")
             if sid is None:
-                # The INSERT itself stalled, so no row exists to mark failed: this is not a paper
-                # failure, and the timeout ends the phase instead. The run timeout bounds the run.
-                raise
+                # No row exists to mark failed yet: record the paper as a failed source now. The
+                # INSERT is a fast local write (the stall was the download/embed, never the INSERT),
+                # and ON CONFLICT covers the case where the cancelled store did insert after all.
+                log.warning("paper store timed out for doi=%s after %ss (before its store started)",
+                            p.doi, per_paper_timeout_s)
+                try:
+                    sid = await pool.fetchval(
+                        INSERT_SOURCE, project_id, p.origin, p.doi, p.title, p.authors, p.venue,
+                        p.year, p.cited_by_count, p.abstract, p.source_url, p.pdf_url, in_library,
+                    )
+                    if sid is None:  # same DOI already in this project: reuse its stored state
+                        row = await pool.fetchrow(
+                            """SELECT s.id, s.fulltext::text AS fulltext,
+                                      (SELECT count(*) FROM chunks c WHERE c.source_id = s.id) AS n
+                               FROM sources s WHERE project_id=$1 AND doi=$2""",
+                            project_id, p.doi,
+                        )
+                        if row is not None:
+                            return SourceResult(row["id"], p.doi, p.title, row["fulltext"], row["n"], "reused")
+                    else:
+                        await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", sid)
+                        return SourceResult(sid, p.doi, p.title, "failed", 0,
+                                            f"timed out after {per_paper_timeout_s:g}s")
+                except Exception:
+                    log.warning("could not record timed-out source failed for doi=%s", p.doi)
+                # Last resort: skip the paper. The batch still completes without it.
+                return None
             log.warning("paper store timed out for doi=%s after %ss", p.doi, per_paper_timeout_s)
             try:
                 await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", sid)
@@ -199,4 +226,4 @@ async def build_session_sources(
             return SourceResult(sid, p.doi, p.title, "failed", 0,
                                 f"timed out after {per_paper_timeout_s:g}s")
 
-    return list(await asyncio.gather(*(one(p) for p in papers)))
+    return [r for r in await asyncio.gather(*(one(p) for p in papers)) if r is not None]

@@ -78,6 +78,33 @@ def test_stalled_paper_times_out_and_the_phase_completes(monkeypatch):
     assert any("UPDATE sources SET fulltext='failed'" in sql for sql, _ in pool.executed)
 
 
+def test_paper_waiting_for_a_slot_times_out_and_the_phase_completes(monkeypatch):
+    """A paper that never gets a store slot (the one slot is held by a stalled paper) is recorded
+    failed when its own deadline passes — it must not raise and kill the whole phase with a bare
+    TimeoutError, which is what left the chat showing just "TimeoutError" with nothing stored."""
+    monkeypatch.setattr(ingest_service, "download_pdf", hanging_download)
+    pool = FakePool()
+    papers = [
+        Paper(title="Stalled", doi="10.1/stalled", abstract="Stalled abstract.",
+              pdf_url="https://x.test/stalled.pdf"),
+        Paper(title="Queued", doi="10.1/queued", abstract="Queued abstract.",
+              pdf_url="https://x.test/queued.pdf"),
+    ]
+
+    async def go():
+        return await build_session_sources(pool, uuid4(), papers, CFG, client=None,
+                                           concurrency=1, per_paper_timeout_s=0.05)
+
+    started = time.monotonic()
+    results = asyncio.run(go())
+    assert time.monotonic() - started < 5
+    by = {r.doi: r for r in results}
+    assert by["10.1/stalled"].fulltext == "failed" and "timed out" in by["10.1/stalled"].note
+    assert by["10.1/queued"].fulltext == "failed" and "timed out" in by["10.1/queued"].note
+    # the queued paper got a failed source row of its own, like any other paper failure
+    assert any("UPDATE sources SET fulltext='failed'" in sql for sql, _ in pool.executed)
+
+
 def test_outer_cancellation_is_not_swallowed_as_a_paper_failure(monkeypatch):
     """Cancelling the run (the cancel endpoint, or the run timeout) must still cancel the store phase:
     the per-paper handler catches only its own timeout, never an outer cancellation."""
@@ -119,6 +146,19 @@ def test_run_guard_times_out_a_hung_run_and_frees_its_slot(monkeypatch):
     assert time.monotonic() - started < 5
     assert run_updates(pool) == [("failed", "The research timed out. Run it again.")]
     assert evidence._limit()._value == 2      # the slot the timed-out run held was released
+
+
+def test_bare_timeout_error_is_shown_as_a_plain_reason(monkeypatch):
+    """A TimeoutError escaping the research (e.g. from the store phase) must be stored as the plain
+    timeout message, never as the raw class name "TimeoutError" the chat used to show."""
+    pool = FakePool()
+
+    async def raising(task_id, requested_by):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(evidence, "run_evidence", raising)
+    asyncio.run(evidence._run_with_retries(uuid4(), None, pool))
+    assert run_updates(pool) == [("failed", "The research timed out. Run it again.")]
 
 
 # ---- cancel ------------------------------------------------------------------------------------

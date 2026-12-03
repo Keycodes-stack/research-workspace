@@ -177,7 +177,13 @@ async def _run_with_retries(task_id: UUID, requested_by: UUID | None, pool) -> N
             log.warning("evidence run for task %s: models busy (attempt %d): %s", task_id, attempt + 1, str(exc)[:200])
         except Exception as exc:
             log.exception("evidence run failed for task %s", task_id)
-            await _finish(pool, task_id, "failed", error=str(exc)[:500] or exc.__class__.__name__)
+            # A bare timeout (or any exception with no message) must never reach the chat as a raw
+            # class name like "TimeoutError": the user sees a plain reason instead.
+            if isinstance(exc, asyncio.TimeoutError):
+                message = RUN_TIMEOUT_ERROR
+            else:
+                message = str(exc)[:500] or "The research could not finish. Run it again."
+            await _finish(pool, task_id, "failed", error=message)
             return
         if attempt < len(RETRY_PAUSES_S):
             progress(task_id, f"The models are busy. Trying again in {RETRY_PAUSES_S[attempt]} seconds...")
