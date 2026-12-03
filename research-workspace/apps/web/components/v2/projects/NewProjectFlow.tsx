@@ -21,6 +21,8 @@ import {
   LIST_LIMITS,
   applyIntakePatch,
   isBlankValue,
+  normalizeDraftDates,
+  parseLenientDate,
   parseIntakeAnswers,
   PROJECT_SECTIONS,
   ROW_LIMITS,
@@ -231,8 +233,9 @@ export default function NewProjectFlow() {
   const [sourceScope, setSourceScope] = useState<"all" | "selected">("all");
   const [sourceWpIndexes, setSourceWpIndexes] = useState<number[]>([]);
   // Research settings for this project, staged here until creation (the backend stores them on the project).
-  // Seeded from the browser's Knowledge Library defaults; the scope flips to uploads-only for a closed
-  // repository when setup opens (see the seeding effect below).
+  // Seeded from the browser's Knowledge Library defaults; the evidence scope is "both" unless the
+  // user picks otherwise in the Sources step — research mode is always open discovery, so nothing
+  // here ever forces the scope to uploads-only.
   const knowledge = useKnowledge();
   const [evidenceScope, setEvidenceScope] = useState<EvidenceScope>("both");
   const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>(() =>
@@ -256,16 +259,10 @@ export default function NewProjectFlow() {
   );
   // Prefill the source search with the project idea / charter objective the first time setup opens.
   // The name is only a last resort: it is a truncation of the idea, not the topic (see defaultSourceQuery).
-  // A closed repository uses uploads only, so the evidence scope is seeded that way on entering setup.
-  const researchSeeded = useRef(false);
   useEffect(() => {
     if (phase === "setup" && !sourceQuerySeeded.current) {
       sourceQuerySeeded.current = true;
       setSourceQuery(defaultSourceQuery(draft, prompt));
-    }
-    if (phase === "setup" && !researchSeeded.current) {
-      researchSeeded.current = true;
-      if (draft.mode === "closed_repository") { setEvidenceScope("uploads"); scopeForcedByMode.current = true; }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
@@ -273,28 +270,25 @@ export default function NewProjectFlow() {
   // The last assistant request, kept so "Try again" can send exactly the same request.
   const lastIntake = useRef<{ mode: "start" | "answer" | "finish" | "edit"; text: string; history: ChatMessage[]; current: ProjectDraft; round: number } | null>(null);
 
-  // The research mode is the user's choice once they pick it in the Delivery step:
-  // the setup assistant must not overwrite it on a later intake round.
-  const modeChosen = useRef(false);
-  // Whether the evidence scope was forced to uploads by the closed mode (setup-entry
-  // seed or the user's own mode pick): picking open discovery again restores "both".
-  const scopeForcedByMode = useRef(false);
-
   const runIntake = async (mode: "start" | "answer" | "finish" | "edit", text: string, history: ChatMessage[], current: ProjectDraft, currentRound: number) => {
     lastIntake.current = { mode, text, history, current, round: currentRound };
     setBusy(true); setError("");
     try {
       const response: IntakeResponse = await api.projectIntake({ mode, text, draft: current, asked, history: history.slice(-10), round: currentRound });
       // A field the user filled or edited (has a value and is no longer AI-tagged) is never overwritten by the AI.
-      // Exception: mode — its default ("open_discovery") is not a user choice, so the AI may set it to
-      // "closed_repository", unless the user picked a mode in the Delivery step, in which case it is
-      // protected like any user-filled field.
       const userFilled = Object.keys(current).filter((k) =>
-        k === "mode"
-          ? modeChosen.current
-          : !isBlankValue((current as unknown as Record<string, unknown>)[k]) && !suggested.includes(k));
-      const { suggestedKeys } = applyIntakePatch(current, response.patch, userFilled);
-      setDraft((old) => applyIntakePatch(old, response.patch, userFilled).draft);
+        !isBlankValue((current as unknown as Record<string, unknown>)[k]) && !suggested.includes(k));
+      // Research mode is always open discovery: whatever the assistant's patch says, it is forced
+      // back here, and any human date it wrote is normalised to ISO so the date inputs show it.
+      const applyPatch = (old: ProjectDraft) => {
+        const { draft: patched, suggestedKeys } = applyIntakePatch(old, response.patch, userFilled);
+        return {
+          draft: normalizeDraftDates({ ...patched, mode: "open_discovery" }),
+          suggestedKeys: suggestedKeys.filter((k) => k !== "mode"),
+        };
+      };
+      const { suggestedKeys } = applyPatch(current);
+      setDraft((old) => applyPatch(old).draft);
       setSuggested((old) => [...new Set([...old, ...suggestedKeys])]);
       if (response.reply) setMessages((old) => [...old, { from: "ai", text: response.reply }]);
       setQuestions(response.questions);
@@ -339,16 +333,15 @@ export default function NewProjectFlow() {
     void runIntake("finish", `${text}${stillRequired()}`, next, draft, round);
   };
   const update = <K extends keyof ProjectDraft>(key: K, value: ProjectDraft[K]) => {
+    // Research mode is always open discovery: no path (assistant suggestion included) may set it
+    // to anything else.
+    if (key === "mode") {
+      setDraft((old) => ({ ...old, mode: "open_discovery" }));
+      setSuggested((old) => old.filter((k) => k !== key));
+      return;
+    }
     setDraft((old) => ({ ...old, [key]: value }));
     setSuggested((old) => old.filter((k) => k !== key));
-    // A mode the user picks is theirs: the assistant must not overwrite it, and a closed
-    // repository uses uploads only. Picking open discovery again restores the scope the
-    // closed mode forced to uploads (a scope the user picked themselves is left alone).
-    if (key === "mode") {
-      modeChosen.current = true;
-      if (value === "closed_repository") { setEvidenceScope("uploads"); scopeForcedByMode.current = true; }
-      else if (scopeForcedByMode.current) { setEvidenceScope("both"); scopeForcedByMode.current = false; }
-    }
   };
   const editWithAi = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault(); const form = new FormData(e.currentTarget); const text = String(form.get("change") ?? "").trim(); if (!text) return;
@@ -357,7 +350,7 @@ export default function NewProjectFlow() {
     try {
       const response = await api.projectIntake({ mode: "edit", text, draft, asked: [], history: next.slice(-10), round });
       const patch = response.patch as Record<string, unknown>;
-      const proposed = Object.keys(patch).filter((k) => isTextSuggestion(patch[k]) && !isBlankValue(patch[k]));
+      const proposed = Object.keys(patch).filter((k) => k !== "mode" && isTextSuggestion(patch[k]) && !isBlankValue(patch[k]));
       setSuggestions((old) => ({ ...old, ...Object.fromEntries(proposed.map((k) => [k, asText(patch[k])])) }));
       if (response.reply) setMessages((old) => [...old, { from: "ai", text: response.reply }]);
     } catch (err) {
@@ -404,7 +397,11 @@ export default function NewProjectFlow() {
   if (!draft.type) missing.push("Choose a project type.");
   if (!draft.name.trim()) missing.push("Add a project name.");
   if (!draft.objective.trim()) missing.push("Describe the business objective.");
-  if (draft.start && draft.target && draft.target < draft.start) missing.push("Target completion must be after the planned start.");
+  // Only dates that can actually be read are compared: an unparseable date is dropped by the
+  // server instead of blocking creation, so it must not block here either.
+  const parsedStart = parseLenientDate(draft.start);
+  const parsedTarget = parseLenientDate(draft.target);
+  if (parsedStart && parsedTarget && parsedTarget < parsedStart) missing.push("Target completion must be after the planned start.");
   if (!draft.departments.length) missing.push("Select at least one participating department.");
   if (draft.team_mode === "Assign participating teams now" && !draft.teams.length) missing.push("Choose a team or set department leads to assign teams later.");
   if (!draft.lead.trim()) missing.push("Name an accountable project lead.");
@@ -472,7 +469,7 @@ export default function NewProjectFlow() {
       // The project is saved straight away; nothing here waits for the AI.
       // intake_qa travels in the declared body type; the server stores it as the setup thread.
       const completeBody = {
-        name: draft.name, mode: draft.mode, meta, charter: draft, work_packages, intake_qa: intakeQa,
+        name: draft.name, mode: "open_discovery" as const, meta, charter: draft, work_packages, intake_qa: intakeQa,
         research_settings: { evidence_scope: evidenceScope, repo_ids: filterKnownRepoIds(selectedRepoIds), panel: modelPanel, reasoning },
       };
       const project = await api.createProjectComplete(completeBody);
@@ -633,7 +630,7 @@ export default function NewProjectFlow() {
       <div className="flex flex-col gap-4"><Field label="Team assignment" required><select aria-label="Team assignment" className={inputClass} value={draft.team_mode} onChange={(e) => update("team_mode", e.target.value)}><option>Assign participating teams now</option><option>Department leads assign their teams later</option></select></Field>{field("teams", "Participating teams (one per line)", true)}{field("stakeholders", "Key stakeholders", true)}{field("decision_notes", "Stakeholder and decision notes", true)}{field("external_orgs", "External organizations", true)}</div>
     </div>;
     if (at === 2) return <div className="flex flex-col gap-6">
-      <div className="grid gap-4 md:grid-cols-2"><Field label="Research mode" suggested><select aria-label="Research mode" className={inputClass} value={draft.mode} onChange={(e) => update("mode", e.target.value as ProjectDraft["mode"])}><option value="open_discovery">Open discovery · searches scholarly sources</option><option value="closed_repository">Closed repository · uses approved sources only</option></select></Field>{selectField("approach", "Delivery approach", SPEC_OPTIONS.approach)}{selectField("reporting", "Reporting frequency", SPEC_OPTIONS.reporting)}{field("budget", "Indicative budget", false, "number")}{selectField("currency", "Currency", SPEC_OPTIONS.currency)}{field("resources", "Resource assumptions", true)}</div>
+      <div className="grid gap-4 md:grid-cols-2"><Field label="Research mode"><p className="py-2.5 text-sm text-[#101D37]">Open discovery · searches scholarly sources</p></Field>{selectField("approach", "Delivery approach", SPEC_OPTIONS.approach)}{selectField("reporting", "Reporting frequency", SPEC_OPTIONS.reporting)}{field("budget", "Indicative budget", false, "number")}{selectField("currency", "Currency", SPEC_OPTIONS.currency)}{field("resources", "Resource assumptions", true)}</div>
       <div className="rounded-[14px] border border-[#EDEDF0] p-4"><div className="mb-3 flex items-center justify-between"><div><h3 className="font-semibold text-[#101D37]">Workstreams</h3><p className="text-xs text-[#667085]">Each workstream becomes a draft research package.</p></div><button type="button" onClick={() => update("workstreams", [...draft.workstreams, { name: "", department: "", team: "", output: "", owner: "", reviewer: "", start: "", due: "", dependencies: "" }])} className="rounded-lg border border-[#EDEDF0] px-3 py-2 text-sm font-medium">+ Add workstream</button></div>
         {draft.workstreams.map((w, i) => <div key={i} className="mb-4 grid gap-3 border-t border-[#EDEDF0] pt-4 md:grid-cols-2">{(["name", "department", "team", "output", "owner", "reviewer", "start", "due", "dependencies"] as const).map((k) => { const label = k === "name" ? `Workstream ${i + 1}` : `Workstream ${i + 1} ${k === "start" ? "start date" : k === "due" ? "due date" : k}`; return <Field key={k} label={label} suggested={aiTagged("workstreams") && !isBlankValue(w[k])} required={k === "name" || k === "owner" || k === "output"}>{k === "team"
   ? <ChoiceInput label={label} value={w[k]} options={draft.teams} addLabel="+ Add new team…"
@@ -658,7 +655,7 @@ export default function NewProjectFlow() {
       <Field label="External partner evidence ingestion"><label className="flex items-center gap-3 rounded-[10px] border border-[#EDEDF0] bg-white px-3 py-2.5 text-sm text-[#344054]"><input type="checkbox" role="switch" checked={draft.external_partner_ingestion} onChange={(e) => update("external_partner_ingestion", e.target.checked)} />Allow external partners to submit evidence</label></Field>
     </div>;
     if (at === 4) return <div className="flex flex-col gap-5">
-      <div className="rounded-[14px] bg-[#F8FAFC] p-4"><h3 className="font-semibold text-[#101D37]">{draft.name || "Untitled project"}</h3><p className="mt-1 text-sm text-[#667085]">{draft.objective || "Add a business objective in Charter."}</p><div className="mt-3 flex flex-wrap gap-2 text-xs">{[draft.type, draft.priority, draft.governance, draft.mode === "open_discovery" ? "Open discovery" : "Closed repository"].map((x) => <span key={x} className="rounded-full border border-[#EDEDF0] bg-white px-2.5 py-1 text-[#475467]">{x}</span>)}</div></div>
+      <div className="rounded-[14px] bg-[#F8FAFC] p-4"><h3 className="font-semibold text-[#101D37]">{draft.name || "Untitled project"}</h3><p className="mt-1 text-sm text-[#667085]">{draft.objective || "Add a business objective in Charter."}</p><div className="mt-3 flex flex-wrap gap-2 text-xs">{[draft.type, draft.priority, draft.governance, "Open discovery"].map((x) => <span key={x} className="rounded-full border border-[#EDEDF0] bg-white px-2.5 py-1 text-[#475467]">{x}</span>)}</div></div>
       <div className="grid gap-4 md:grid-cols-2"><div><h3 className="mb-2 font-semibold">Organization</h3><p className="text-sm text-[#667085]">Sponsor: {draft.sponsor || "Not assigned"}<br />Lead: {draft.lead || "Not assigned"}<br />Departments: {draft.departments.join(", ") || "Not selected"}</p></div><div><h3 className="mb-2 font-semibold">Delivery</h3><p className="text-sm text-[#667085]">{draft.workstreams.length} workstreams · {draft.gates.length} gates · {draft.risks.length} risks</p><ul className="mt-1 list-inside list-disc text-sm text-[#667085]">{draft.workstreams.map((w, i) => <li key={i}>{w.name || "Unnamed workstream"} → {w.output || "Output to define"}</li>)}</ul></div></div>
       <div className="rounded-[14px] border border-[#EDEDF0] bg-white p-4"><h3 className="mb-1 font-semibold text-[#101D37]">Access permissions preview</h3><p className="mb-3 text-xs text-[#667085]">Generated from the charter above. People named in the charter receive access when they have an account.</p><dl className="grid gap-3 sm:grid-cols-2">{([["Visibility", draft.visibility], ["Information classification", draft.classification], ["Who can edit the plan", draft.plan_editing], ["Who manages access", draft.manage_access], ["Research approvals", draft.approvals], ["Change authorization", draft.change_authority], ["External partners can submit evidence", draft.external_partner_ingestion ? "Yes" : "No"], ["Sponsor and project lead", [draft.sponsor, draft.lead].filter(Boolean).join(" and ") || "Not assigned"]] as [string, string][]).map(([label, value]) => <div key={label}><dt className="text-xs font-medium text-[#667085]">{label}</dt><dd className="text-sm text-[#344054]">{value || "Not set"}</dd></div>)}</dl></div>
       <div className="rounded-[12px] border border-[#F79009]/30 bg-[#FFFAEB] p-3 text-sm text-[#7A2E0E]">AI suggestions are drafts. Confirm names, dates, owners, budgets, risks, approvals, and regulatory controls before creating the project.</div>

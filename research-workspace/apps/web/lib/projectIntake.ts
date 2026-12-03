@@ -210,10 +210,70 @@ export const ROW_LIMITS = {
  *  produces; 100k gives headroom and the charter is stored as JSONB (no DB size limit). */
 export const CHARTER_JSON_MAX_CHARS = 100_000;
 
+/** Dates the setup assistant writes in words ("30 June 2027", "June 2027") are usable dates, not
+ *  over-long text: the length check below skips date fields entirely, and the wizard normalises
+ *  them to ISO when it can (see parseLenientDate). An unparseable date is dropped by the server
+ *  instead of blocking the save, so a bad date can never stop a project being created. */
+const DATE_FIELDS = new Set(["start", "target", "due", "date"]);
+
+const MONTH_NUMBERS: Record<string, number> = {
+  january: 1, jan: 1, february: 2, feb: 2, march: 3, mar: 3, april: 4, apr: 4, may: 5,
+  june: 6, jun: 6, july: 7, jul: 7, august: 8, aug: 8, september: 9, sep: 9, sept: 9,
+  october: 10, oct: 10, november: 11, nov: 11, december: 12, dec: 12,
+};
+
+/** Read a date however it was written and return ISO YYYY-MM-DD, or null when it cannot be read.
+ *  Mirrors services/ai/app/routes_tasks.py _parse_lenient_date: ISO first, then "30 June 2027",
+ *  "June 2027" (1st of the month), "2027-06", "30/06/2027", "2027/06/30". */
+export function parseLenientDate(value: string): string | null {
+  const text = value.trim();
+  if (!text) return null;
+  const valid = (y: number, m: number, d: number): string | null => {
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${y}-${pad(m)}-${pad(d)}`;
+  };
+  let match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (match) return valid(+match[1], +match[2], +match[3]);
+  match = /^(\d{1,2}) ([A-Za-z]+) (\d{4})$/.exec(text);
+  if (match) {
+    const month = MONTH_NUMBERS[match[2].toLowerCase()];
+    return month ? valid(+match[3], month, +match[1]) : null;
+  }
+  match = /^([A-Za-z]+) (\d{4})$/.exec(text);
+  if (match) {
+    const month = MONTH_NUMBERS[match[1].toLowerCase()];
+    return month ? valid(+match[2], month, 1) : null;
+  }
+  match = /^(\d{4})-(\d{2})$/.exec(text);
+  if (match) return valid(+match[1], +match[2], 1);
+  match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
+  if (match) return valid(+match[3], +match[2], +match[1]);
+  match = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(text);
+  if (match) return valid(+match[1], +match[2], +match[3]);
+  return null;
+}
+
+/** Normalise every date in a draft to ISO when it can be read; an unparseable one is left as-is
+ *  (the server drops it, never blocks). Normalising here also makes the date inputs show the
+ *  value instead of going blank on a human date. */
+export function normalizeDraftDates(draft: ProjectDraft): ProjectDraft {
+  const normalise = (value: string) => parseLenientDate(value) ?? value;
+  return {
+    ...draft,
+    start: normalise(draft.start),
+    target: normalise(draft.target),
+    workstreams: draft.workstreams.map((w) => ({ ...w, start: normalise(w.start), due: normalise(w.due) })),
+    gates: draft.gates.map((g) => ({ ...g, date: normalise(g.date) })),
+  };
+}
+
 /** Human-readable list of charter values longer than their limits (empty when everything fits). */
 export function charterOverLimits(draft: ProjectDraft): string[] {
   const problems: string[] = [];
   for (const [key, limit] of Object.entries(FIELD_LIMITS)) {
+    if (DATE_FIELDS.has(key)) continue;
     const value = draft[key as keyof ProjectDraft];
     if (typeof value === "string" && value.trim().length > limit) problems.push(`${key} (${value.trim().length} of ${limit} characters)`);
   }
@@ -227,6 +287,7 @@ export function charterOverLimits(draft: ProjectDraft): string[] {
     if (rows.length > max) problems.push(`${key} (${rows.length} of at most ${max})`);
     for (const row of rows) {
       for (const [name, limit] of Object.entries(fields)) {
+        if (DATE_FIELDS.has(name)) continue;
         const value = row[name];
         if (typeof value === "string" && value.trim().length > limit) problems.push(`${key}.${name} (${value.trim().length} of ${limit} characters)`);
       }

@@ -42,7 +42,8 @@ const CREATED = {
   id: "proj-1", slug: "solid-state-batteries", name: "Solid-state Batteries", mode: "open_discovery" as const,
   meta: {}, work_packages: [{ id: "task-1", wp_id: "wp-1", title: "Battery chemistries" }],
 };
-/** The AI's draft, with the mode the assistant chose: closed repository. */
+/** The AI's draft, with the mode the assistant chose: closed repository. The wizard must
+ *  ignore that — closed mode is gone — and create with open discovery. */
 const PATCH = {
   mode: "closed_repository" as const,
   type: "Technical Feasibility",
@@ -56,7 +57,8 @@ const PATCH = {
 };
 
 /** Drive the wizard to the setup phase with the AI's draft (mode closed). */
-const reachSetup = async () => {
+const reachSetup = async (patch: Record<string, unknown> = PATCH) => {
+  vi.mocked(api.projectIntake).mockResolvedValue({ patch, reply: "", questions: [], done: true, model: "m" });
   render(<V2Frame><NewProjectFlow /></V2Frame>);
   fireEvent.change(await screen.findByLabelText("Project idea"), { target: { value: IDEA } });
   fireEvent.click(screen.getByRole("button", { name: "Start project setup" }));
@@ -67,7 +69,6 @@ const reachSetup = async () => {
     numbers turn into checkmarks once a section is passed, so they are not stable. */
 const editSection = (i: number) =>
   fireEvent.click(screen.getAllByRole("button", { name: "Edit Details" })[i]);
-const modeSelect = async () => (await screen.findByLabelText("Research mode")) as HTMLSelectElement;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -84,33 +85,39 @@ beforeEach(() => {
 });
 
 describe("wizard research mode", () => {
-  it("shows the AI-chosen mode as a select in Delivery and creates with the mode the user picks", async () => {
+  it("shows open discovery as fixed text, never a mode select, and creates with open_discovery", async () => {
     await reachSetup();
     editSection(2);
-    const select = await modeSelect();
-    expect(select.tagName).toBe("SELECT");
-    expect(select.value).toBe("closed_repository");
-    fireEvent.change(select, { target: { value: "open_discovery" } });
-    expect(select.value).toBe("open_discovery");
+    expect(await screen.findByText("Open discovery · searches scholarly sources")).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Research mode" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Create project" }));
     await screen.findByText("Project successfully initialized!");
     expect(api.createProjectComplete).toHaveBeenCalledWith(expect.objectContaining({ mode: "open_discovery" }));
   });
 
-  it("a closed mode forces uploads-only scope; picking open discovery restores both", async () => {
+  it("a closed mode in the AI patch never forces uploads-only scope", async () => {
     await reachSetup();
-    // The AI chose closed, so entering setup forced the scope to uploads only.
+    // The AI chose closed, but the scope stays "both" and the online search stays on.
     editSection(5);
-    expect(await screen.findByText(/Online search is off for this project/)).toBeTruthy();
-    // The user picks open discovery in Delivery: the forced scope is restored.
-    editSection(2);
-    fireEvent.change(await modeSelect(), { target: { value: "open_discovery" } });
-    editSection(5);
+    expect(screen.getByLabelText("Search for sources")).not.toBeDisabled();
     expect(screen.queryByText(/Online search is off for this project/)).toBeNull();
-    // And picking closed again forces uploads-only scope once more.
-    editSection(2);
-    fireEvent.change(await modeSelect(), { target: { value: "closed_repository" } });
-    editSection(5);
-    expect(await screen.findByText(/Online search is off for this project/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+    await screen.findByText("Project successfully initialized!");
+    expect(api.createProjectComplete).toHaveBeenCalledWith(expect.objectContaining({
+      mode: "open_discovery",
+      research_settings: expect.objectContaining({ evidence_scope: "both" }),
+    }));
+  });
+
+  it("a human date from the AI patch is shown as an ISO date and the project is created", async () => {
+    await reachSetup({ ...PATCH, start: "8 December 2026", target: "30 June 2027" });
+    editSection(0);
+    const target = (await screen.findByLabelText("Target completion")) as HTMLInputElement;
+    expect(target.value).toBe("2027-06-30");
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+    await screen.findByText("Project successfully initialized!");
+    expect(api.createProjectComplete).toHaveBeenCalledWith(expect.objectContaining({
+      charter: expect.objectContaining({ start: "2026-12-08", target: "2027-06-30" }),
+    }));
   });
 });

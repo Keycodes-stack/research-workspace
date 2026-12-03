@@ -134,11 +134,41 @@ _OBJECT_LISTS = {
 }
 
 
+_DATE_FIELDS = ("start", "target", "due", "date")
+_LENIENT_DATE_FORMATS = ("%d %B %Y", "%d %b %Y", "%B %Y", "%b %Y", "%Y-%m", "%d/%m/%Y", "%Y/%m/%d")
+
+
+def _parse_lenient_date(value: Any) -> date | None:
+    """Read a date however it was written: ISO first, then the human forms the setup assistant
+    actually writes ("30 June 2027", "June 2027", "2027-06", "30/06/2027"). A month-only value
+    becomes the 1st of that month. Returns None when nothing parses — callers drop the date
+    instead of blocking the save, so a bad date can never 422 a project creation."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        pass
+    for fmt in _LENIENT_DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
 def charter_over_limits(raw: dict[str, Any]) -> list[str]:
-    """Charter values that exceed their limits. Saving rejects them; _clean_intake_patch would cut them silently."""
+    """Charter values that exceed their limits. Saving rejects them; _clean_intake_patch would cut them silently.
+    Date fields are never length-checked: a human date ("30 June 2027") is longer than 10 characters but
+    perfectly usable, and an unparseable one is dropped by _date_or_none instead of blocking the save."""
     problems: list[str] = []
     for key, limit in _INTAKE_TEXT.items():
         value = raw.get(key)
+        if key in _DATE_FIELDS:
+            continue
         if isinstance(value, str) and len(value.strip()) > limit:
             problems.append(f"{key} ({len(value.strip())} of {limit} characters)")
     for key, limit in _LIST_TEXT.items():
@@ -155,6 +185,8 @@ def charter_over_limits(raw: dict[str, Any]) -> list[str]:
             if not isinstance(item, dict):
                 continue
             for name, limit in fields.items():
+                if name in _DATE_FIELDS:
+                    continue
                 value = item.get(name)
                 if isinstance(value, str) and len(value.strip()) > limit:
                     problems.append(f"{key}.{name} ({len(value.strip())} of {limit} characters)")
@@ -171,7 +203,13 @@ def _clean_intake_patch(raw: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, limit in _INTAKE_TEXT.items():
         if key in raw and isinstance(raw[key], str):
-            out[key] = _intake_text(raw[key], limit)
+            if key in _DATE_FIELDS:
+                # A human date survives as ISO instead of being cut to 10 characters ("30 June 2027"
+                # used to become "30 June 20"); an unparseable one is left as-is and dropped later.
+                parsed = _parse_lenient_date(raw[key])
+                out[key] = parsed.isoformat() if parsed else raw[key]
+            else:
+                out[key] = _intake_text(raw[key], limit)
     for key, limit in _LIST_TEXT.items():
         if key in raw and isinstance(raw[key], list):
             out[key] = list(dict.fromkeys(_intake_text(x, limit) for x in raw[key] if isinstance(x, str) and x.strip()))[:12]
@@ -181,7 +219,13 @@ def _clean_intake_patch(raw: Any) -> dict[str, Any]:
             for item in raw[key][:count]:
                 if not isinstance(item, dict):
                     continue
-                row = {name: _intake_text(item.get(name), limit) for name, limit in fields.items()}
+                row = {}
+                for name, limit in fields.items():
+                    if name in _DATE_FIELDS:
+                        parsed = _parse_lenient_date(item.get(name))
+                        row[name] = parsed.isoformat() if parsed else (item.get(name) if isinstance(item.get(name), str) else "")
+                    else:
+                        row[name] = _intake_text(item.get(name), limit)
                 if key == "gates" and isinstance(item.get("workstreams"), list):
                     row["workstreams"] = list(dict.fromkeys(
                         _intake_text(x, 140) for x in item["workstreams"] if isinstance(x, str) and x.strip()
@@ -195,8 +239,10 @@ def _clean_intake_patch(raw: Any) -> dict[str, Any]:
     for key in ("controls",):
         if key in raw and isinstance(raw[key], list):
             out[key] = list(dict.fromkeys(_intake_text(x, 120) for x in raw[key] if isinstance(x, str) and x.strip()))[:12]
-    if raw.get("mode") in ("open_discovery", "closed_repository"):
-        out["mode"] = raw["mode"]
+    # Research mode is always open discovery: the closed-repository option is gone, so any other
+    # mode the model returns is dropped here and forced to open below.
+    if raw.get("mode") == "open_discovery":
+        out["mode"] = "open_discovery"
     # A suggested value outside the spec's options is dropped, so the user picks it instead of the save failing.
     for key, (allowed, _label) in SPEC_CHOICES.items():
         if out.get(key) not in (None, "") and out[key] not in allowed:
@@ -263,16 +309,9 @@ async def complete_json_with_fallback(llms, system: str, prompt: str) -> dict:
         raise LLMError(f"no model answered within {cfg.intake_total_timeout_s:.0f}s; " + "; ".join(failures)) from exc
 
 
-CLOSED_REPOSITORY_SIGNALS = (
-    "approved source", "only approved", "closed repository", "internal data", "confidential",
-    "proprietary", "restricted", "air-gapped", "no external",
-)
-
-
 def _detect_research_mode(*texts: str) -> str:
-    """Closed repository when the brief says the work must stay on approved or internal material, else open discovery."""
-    blob = " ".join(t for t in texts if t).lower()
-    return "closed_repository" if any(s in blob for s in CLOSED_REPOSITORY_SIGNALS) else "open_discovery"
+    """Closed repository is gone: research mode is always open discovery, whatever the brief says."""
+    return "open_discovery"
 
 
 def _clean_intake_questions(raw: Any) -> list[dict[str, Any]]:
@@ -405,7 +444,7 @@ decision_notes, external_orgs, workstreams[{name,department,team,output,owner,re
         gates[{name,owner,approver,date,criteria,workstreams}], risks[{risk,owner,severity,response}], no_risk_reason, approach, reporting, budget, currency,
 cost_centre, resources, controls_mode, visibility, classification, plan_editing, manage_access, approvals,
 change_authority, standards, quality_lead, gate_rule, reg_controls, data_location, retention, external_partner_ingestion (true or false), controls,
-mode (open_discovery or closed_repository): use closed_repository only when the brief says the work must use approved, internal or confidential material; otherwise open_discovery. Do not ask about it.
+mode: always open_discovery. Research mode is always open discovery; never use closed_repository. Do not ask about it.
 Return questions as [{header,question,multi_select,options:[{label,description}]}]."""
 
 
@@ -496,9 +535,8 @@ async def project_intake(body: ProjectIntakeIn, user: UUID = Depends(require_use
     # Sponsor and lead are chosen from the people directory, never written by the AI as free text.
     patch.pop("sponsor", None)
     patch.pop("lead", None)
-    # the research mode is never asked: the model's choice if valid, else detected from the brief
-    patch["mode"] = patch.get("mode") or _detect_research_mode(
-        body.text, history, json.dumps(body.draft, ensure_ascii=False, default=str)[:4000])
+    # Research mode is always open discovery: never asked, never taken from the model.
+    patch["mode"] = "open_discovery"
     questions = _clean_intake_questions(result.get("questions"))
     if body.mode == "start" and body.round == 0:
         # The timeline, budget and expected outcome are always asked when missing; the model's other questions follow.
@@ -752,12 +790,10 @@ def charter_choice_problems(raw: dict[str, Any], required: bool = True) -> list[
 
 
 def _date_or_none(value: Any, label: str) -> date | None:
-    if value in (None, ""):
-        return None
-    try:
-        return date.fromisoformat(str(value))
-    except ValueError:
-        raise HTTPException(422, f"{label} must be a date (YYYY-MM-DD)")
+    """A date that cannot be read is dropped (None), never a 422: however the date was written,
+    the project must still be created. `label` is kept for the call sites; it is no longer shown
+    in an error because there is no error any more."""
+    return _parse_lenient_date(value)
 
 
 def _lines(value: Any, separators: str = "\n") -> list[str]:

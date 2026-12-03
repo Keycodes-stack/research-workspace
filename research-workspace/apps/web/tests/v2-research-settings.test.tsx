@@ -154,20 +154,18 @@ describe("wizard research settings", () => {
     }));
   });
 
-  it("closed-repository projects seed uploads-only and disable the online search box", async () => {
+  it("a closed-repository intake patch never forces uploads-only scope", async () => {
     await reachSetup({ ...PATCH, mode: "closed_repository" });
-    // The scope is seeded by an effect when setup opens; wait for it rather than asserting the first paint.
-    await waitFor(() => expect(screen.getByLabelText("Search for sources")).toBeDisabled());
+    // Closed mode is gone: the scope stays "both" and the online search stays enabled.
     const search = screen.getByLabelText("Search for sources");
-    expect(search).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Search sources" })).toBeDisabled();
-    expect(screen.getByText(/Online search is off for this project — uploads only/)).toBeInTheDocument();
+    expect(search).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "Search sources" })).not.toBeDisabled();
+    expect(screen.queryByText(/Online search is off for this project — uploads only/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Create project" }));
     await screen.findByText("Project successfully initialized!");
-    expect(api.discoverStandalone).not.toHaveBeenCalled();
-    expect(api.ingestSelected).not.toHaveBeenCalled();
     expect(api.createProjectComplete).toHaveBeenCalledWith(expect.objectContaining({
-      research_settings: expect.objectContaining({ evidence_scope: "uploads" }),
+      mode: "open_discovery",
+      research_settings: expect.objectContaining({ evidence_scope: "both" }),
     }));
   });
 

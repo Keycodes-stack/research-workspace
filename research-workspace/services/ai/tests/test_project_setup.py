@@ -251,17 +251,17 @@ def test_complete_without_intake_qa_shows_no_questions_on_canvas(api):
     assert canvas.json()["questions"] == []
 
 
-# ---- research mode is detected, never asked -------------------------------
+# ---- research mode is always open discovery, never detected ----------------
 
 def test_research_mode_defaults_to_open_discovery():
     from app.routes_tasks import _detect_research_mode
     assert _detect_research_mode("Recover waste heat from plants", "", "{}") == "open_discovery"
 
 
-def test_research_mode_is_closed_when_the_brief_says_approved_or_internal_only():
+def test_research_mode_is_open_even_when_the_brief_says_approved_or_internal_only():
     from app.routes_tasks import _detect_research_mode
-    assert _detect_research_mode("Use only approved sources for this study") == "closed_repository"
-    assert _detect_research_mode("", "our confidential plant data") == "closed_repository"
+    assert _detect_research_mode("Use only approved sources for this study") == "open_discovery"
+    assert _detect_research_mode("", "our confidential plant data") == "open_discovery"
     assert _detect_research_mode("Search the literature for hydrogen storage") == "open_discovery"
 
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EMPTY_PROJECT_DRAFT, charterOverLimits, CHARTER_JSON_MAX_CHARS, FIELD_LIMITS, LIST_LIMITS, ROW_LIMITS, type ProjectDraft } from "@/lib/projectIntake";
+import { EMPTY_PROJECT_DRAFT, charterOverLimits, CHARTER_JSON_MAX_CHARS, FIELD_LIMITS, LIST_LIMITS, ROW_LIMITS, normalizeDraftDates, parseLenientDate, type ProjectDraft } from "@/lib/projectIntake";
 
 /** A draft with every field at its own limit — the largest charter the wizard's per-field limits allow
  *  (~52k of JSON). It fits every per-field limit, so only a total-size check could flag it. */
@@ -57,5 +57,44 @@ describe("charter limits", () => {
     expect(charterOverLimits(draft)).toContain(
       `charter (${JSON.stringify(draft).length} of at most ${CHARTER_JSON_MAX_CHARS} characters)`,
     );
+  });
+});
+
+describe("lenient dates", () => {
+  it("parses ISO and human dates, and drops garbage", () => {
+    expect(parseLenientDate("2027-06-30")).toBe("2027-06-30");
+    expect(parseLenientDate("30 June 2027")).toBe("2027-06-30");
+    expect(parseLenientDate("30 Jun 2027")).toBe("2027-06-30");
+    expect(parseLenientDate("June 2027")).toBe("2027-06-01");
+    expect(parseLenientDate("Jun 2027")).toBe("2027-06-01");
+    expect(parseLenientDate("2027-06")).toBe("2027-06-01");
+    expect(parseLenientDate("30/06/2027")).toBe("2027-06-30");
+    expect(parseLenientDate("2027/06/30")).toBe("2027-06-30");
+    expect(parseLenientDate("not a date")).toBeNull();
+    expect(parseLenientDate("")).toBeNull();
+    expect(parseLenientDate("30 February 2027")).toBeNull();
+  });
+  it("never flags a date field for length, however it was written", () => {
+    const draft = {
+      ...EMPTY_PROJECT_DRAFT,
+      start: "8 December 2026",
+      target: "30 June 2027",
+      workstreams: [{ name: "W", department: "", team: "", output: "", owner: "", reviewer: "", start: "January 2027", due: "sometime later", dependencies: "" }],
+      gates: [{ name: "G", owner: "", approver: "", date: "June 2027", criteria: "", workstreams: [] }],
+    };
+    expect(charterOverLimits(draft)).toEqual([]);
+  });
+  it("normalises human dates to ISO and leaves an unparseable one as-is", () => {
+    const draft = normalizeDraftDates({
+      ...EMPTY_PROJECT_DRAFT,
+      start: "8 December 2026",
+      target: "sometime next summer",
+      workstreams: [{ name: "W", department: "", team: "", output: "", owner: "", reviewer: "", start: "January 2027", due: "", dependencies: "" }],
+      gates: [{ name: "G", owner: "", approver: "", date: "June 2027", criteria: "", workstreams: [] }],
+    });
+    expect(draft.start).toBe("2026-12-08");
+    expect(draft.target).toBe("sometime next summer");
+    expect(draft.workstreams[0].start).toBe("2027-01-01");
+    expect(draft.gates[0].date).toBe("2027-06-01");
   });
 });
