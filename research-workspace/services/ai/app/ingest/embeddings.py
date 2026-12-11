@@ -40,10 +40,12 @@ class BgeEmbedder:
             ).astype(np.float32)
 
     def embed_query(self, text: str) -> np.ndarray:
-        with self._lock:
-            return self._model.encode(
-                BGE_QUERY_PREFIX + text, normalize_embeddings=True, convert_to_numpy=True
-            ).astype(np.float32)
+        # No lock: a query is one short text, and it must never queue behind document encodes
+        # (including orphaned ones from papers that already timed out) — that queue is what
+        # failed a live run. One tiny encode alongside a document encode is negligible load.
+        return self._model.encode(
+            BGE_QUERY_PREFIX + text, normalize_embeddings=True, convert_to_numpy=True
+        ).astype(np.float32)
 
 
 class HashEmbedder:

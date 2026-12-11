@@ -3,7 +3,7 @@
 The live run is bounded four ways: each paper gets its own deadline inside the store phase (counted
 from when its store starts, not from queueing), the whole store phase gets one budget, the whole
 guarded run gets one deadline, and a running run can be cancelled. These tests prove each bound fires
-quickly, with a tiny timeout or a hanging fake — never by waiting out the real 120s / 360s / 900s values.
+quickly, with a tiny timeout or a hanging fake — never by waiting out the real 600s / 1800s / 7200s values.
 The LIST_CHATS failed-inclusion change is covered by the database tests in test_chats_list_db.py.
 """
 import asyncio

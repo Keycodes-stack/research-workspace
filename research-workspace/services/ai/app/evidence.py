@@ -155,10 +155,11 @@ async def sweep_stale(pool) -> None:
 
 
 RETRY_PAUSES_S = (60, 180)     # the models are often busy for a minute; wait before the next attempts
-# One run gets at most this long in total, retries and their pauses included: live runs take ~5-12 minutes,
-# so 15 minutes is above anything healthy while still bounding a run that stalls part-way (a hung download,
-# a stuck embedding, the models never answering). Past it the run is marked failed, never left 'running'.
-RUN_TIMEOUT_S = 900
+# One run gets at most this long in total, retries and their pauses included. Completion beats speed:
+# the cap is a last-resort bound for a truly dead run (a hung download, a stuck embedding, the models
+# never answering), set far above any healthy run so a slow run still finishes. Past it the run is
+# marked failed, never left 'running'.
+RUN_TIMEOUT_S = 7200
 RUN_TIMEOUT_ERROR = "The research timed out. Run it again."
 RUN_CANCELLED_ERROR = "The research was cancelled."
 
@@ -420,11 +421,12 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
         source_ids = list(dict.fromkeys([*source_ids, *[r.source_id for r in results if r.chunks]]))
 
     # 2. Passages: the best passage of each source, in reading order, within the evidence token budget.
-    # The query embed is one short encode; bound it so wedged embedding threads fail the run plainly
-    # here instead of hanging it until the 900s run cap.
+    # The query embed is one short encode; bound it generously so a wedged embedder fails the run
+    # plainly here instead of hanging it until the run cap. Completion beats speed, so the bound
+    # is far above anything a healthy encode needs.
     try:
         q = await asyncio.wait_for(
-            asyncio.to_thread(embedder.embed_query, search_text(project, wp)), 60)
+            asyncio.to_thread(embedder.embed_query, search_text(project, wp)), 600)
     except asyncio.TimeoutError:
         raise RuntimeError("The research could not finish. Run it again.") from None
     hits = [h for h in await store.search_per_source(pool, q, source_ids, cfg.evidence_passages_per_source)

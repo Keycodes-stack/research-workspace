@@ -74,21 +74,19 @@ async def ingest_abstract(pool: asyncpg.Pool, source_id: UUID, abstract: str, cf
 
 
 # One paper gets at most this long for its whole store (download + extract + embed + archive), counted
-# from when its store actually starts, not from when it queued for a slot: a large PDF at the 50 MB cap
-# fits comfortably, while a true stall is cut off at 2 minutes instead of freezing the "Stored N of M"
-# counter for the rest of the run. A paper that misses it is recorded failed like any other paper
-# failure, and the batch continues with the papers that stored.
-PER_PAPER_TIMEOUT_S = 120
+# from when its store actually starts, not from when it queued for a slot. Completion beats speed: the
+# bound is generous so a slow-but-working paper still stores, and only a true stall is cut off. A paper
+# that misses it is recorded failed like any other paper failure, and the batch continues.
+PER_PAPER_TIMEOUT_S = 600
 
 # A single PDF download gets at most this long: a slow-drip server must not hold the paper (and its
-# store slot) until the per-paper deadline. Missing it is just a pdf failure, so the paper still falls
-# back to its abstract.
-DOWNLOAD_TIMEOUT_S = 45
+# store slot) forever. Missing it is just a pdf failure, so the paper still falls back to its abstract.
+DOWNLOAD_TIMEOUT_S = 180
 
 # The whole store phase gets at most this long, however many papers are queued: papers still unfinished
 # when the budget runs out are recorded failed and the batch returns with whatever stored, so the run
-# always reaches the models with time to spare instead of dying at the 900s run cap with nothing read.
-INGEST_BUDGET_S = 360
+# always reaches the models instead of dying at the run cap with nothing read.
+INGEST_BUDGET_S = 1800
 
 @dataclass
 class SourceResult:
