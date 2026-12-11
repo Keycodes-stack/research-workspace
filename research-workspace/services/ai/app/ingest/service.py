@@ -73,11 +73,22 @@ async def ingest_abstract(pool: asyncpg.Pool, source_id: UUID, abstract: str, cf
     )
 
 
-# One paper gets at most this long for its whole store (download + extract + embed + archive): a large
-# PDF at the 50 MB cap fits comfortably, while a true stall is cut off at 3 minutes instead of freezing
-# the "Stored N of M" counter for the rest of the run. A paper that misses it is recorded failed like
-# any other paper failure, and the batch continues with the papers that stored.
-PER_PAPER_TIMEOUT_S = 180
+# One paper gets at most this long for its whole store (download + extract + embed + archive), counted
+# from when its store actually starts, not from when it queued for a slot: a large PDF at the 50 MB cap
+# fits comfortably, while a true stall is cut off at 2 minutes instead of freezing the "Stored N of M"
+# counter for the rest of the run. A paper that misses it is recorded failed like any other paper
+# failure, and the batch continues with the papers that stored.
+PER_PAPER_TIMEOUT_S = 120
+
+# A single PDF download gets at most this long: a slow-drip server must not hold the paper (and its
+# store slot) until the per-paper deadline. Missing it is just a pdf failure, so the paper still falls
+# back to its abstract.
+DOWNLOAD_TIMEOUT_S = 45
+
+# The whole store phase gets at most this long, however many papers are queued: papers still unfinished
+# when the budget runs out are recorded failed and the batch returns with whatever stored, so the run
+# always reaches the models with time to spare instead of dying at the 900s run cap with nothing read.
+INGEST_BUDGET_S = 360
 
 @dataclass
 class SourceResult:
@@ -111,119 +122,152 @@ async def build_session_sources(
     concurrency: int = 3,
     in_library: bool = False,
     per_paper_timeout_s: float = PER_PAPER_TIMEOUT_S,
+    ingest_budget_s: float = INGEST_BUDGET_S,
 ) -> list[SourceResult]:
     """Persist discovered papers as sources and ingest them. Tries the PDF first;
-    on any download/parse failure falls back to the abstract."""
+    on any download/parse failure falls back to the abstract. The batch always returns within
+    ingest_budget_s: papers still unfinished then are recorded failed, never raised."""
     emit = on_event or (lambda s, d: None)
     sem = asyncio.Semaphore(concurrency)
 
     async def _store_one(p: Paper, state: dict) -> SourceResult:
-        async with sem:
-            sid = await pool.fetchval(
+        sid = await pool.fetchval(
                 INSERT_SOURCE, project_id, p.origin, p.doi, p.title, p.authors, p.venue,
                 p.year, p.cited_by_count, p.abstract, p.source_url, p.pdf_url, in_library,
             )
-            state["sid"] = sid
-            if sid is None:  # same DOI already in this project: reuse it
-                row = await pool.fetchrow(
-                    """SELECT s.id, s.fulltext::text AS fulltext,
-                              (SELECT count(*) FROM chunks c WHERE c.source_id = s.id) AS n
-                       FROM sources s WHERE project_id=$1 AND doi=$2""",
-                    project_id, p.doi,
+        state["sid"] = sid
+        if sid is None:  # same DOI already in this project: reuse it
+            row = await pool.fetchrow(
+                """SELECT s.id, s.fulltext::text AS fulltext,
+                          (SELECT count(*) FROM chunks c WHERE c.source_id = s.id) AS n
+                   FROM sources s WHERE project_id=$1 AND doi=$2""",
+                project_id, p.doi,
+            )
+            return SourceResult(row["id"], p.doi, p.title, row["fulltext"], row["n"], "reused")
+
+        # One paper must never sink the whole batch: any failure (download, parser, S3, embedder, DB)
+        # is logged and the paper falls back to its abstract, or is marked failed.
+        note = ""
+        if p.pdf_url:
+            try:
+                data = await asyncio.wait_for(
+                    download_pdf(client, p.pdf_url, max_pdf_bytes), DOWNLOAD_TIMEOUT_S)
+                n = await ingest_pdf(pool, sid, data, cfg)
+            except Exception as e:
+                log.warning("pdf ingest failed for doi=%s: %s: %s", p.doi, e.__class__.__name__, e)
+                note = f"pdf failed ({e.__class__.__name__}: {e}); "
+            else:
+                if store_pdf:
+                    try:
+                        key = f"projects/{project_id}/sources/{sid}.pdf"
+                        await asyncio.to_thread(store_pdf, key, data)
+                        await pool.execute("UPDATE sources SET storage_key=$2 WHERE id=$1", sid, key)
+                    except Exception as e:  # the text is already indexed; archiving is best-effort
+                        log.warning("pdf archive failed for doi=%s: %s: %s", p.doi, e.__class__.__name__, e)
+                emit("ingested", {"doi": p.doi, "fulltext": "full_text", "chunks": n})
+                return SourceResult(sid, p.doi, p.title, "full_text", n)
+
+        if p.abstract:
+            try:
+                n = await ingest_abstract(pool, sid, p.abstract, cfg)
+            except Exception as e:
+                log.warning("abstract ingest failed for doi=%s: %s: %s", p.doi, e.__class__.__name__, e)
+                await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", sid)
+                return SourceResult(sid, p.doi, p.title, "failed", 0,
+                                    note + f"abstract failed ({e.__class__.__name__}: {e})")
+            if note:
+                # Record the fallback (with the download failure reason) in the
+                # logs: the stored row only carries fulltext='abstract_only',
+                # which cannot tell "no PDF offered" from "PDF download failed".
+                log.warning("pdf fallback to abstract for doi=%s: %s", p.doi, note.rstrip("; "))
+            emit("ingested", {"doi": p.doi, "fulltext": "abstract_only", "chunks": n})
+            return SourceResult(sid, p.doi, p.title, "abstract_only", n, note + "abstract fallback")
+
+        await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", sid)
+        return SourceResult(sid, p.doi, p.title, "failed", 0, note + "no text available")
+
+    async def _record_failed(p: Paper, state: dict, note: str) -> SourceResult | None:
+        """Record a paper whose store was cut off (its own deadline, or the batch budget) as a failed
+        source, so the batch completes with the papers that stored. Never raises: worst case the paper
+        is skipped (None) and the batch still returns."""
+        sid = state.get("sid")
+        if sid is None:
+            # No row exists to mark failed yet: record the paper as a failed source now. The INSERT is
+            # a fast local write (the stall was the download/embed, never the INSERT), and ON CONFLICT
+            # covers the case where the cancelled store did insert after all.
+            try:
+                sid = await pool.fetchval(
+                    INSERT_SOURCE, project_id, p.origin, p.doi, p.title, p.authors, p.venue,
+                    p.year, p.cited_by_count, p.abstract, p.source_url, p.pdf_url, in_library,
                 )
-                return SourceResult(row["id"], p.doi, p.title, row["fulltext"], row["n"], "reused")
-
-            # One paper must never sink the whole batch: any failure (download, parser, S3, embedder, DB)
-            # is logged and the paper falls back to its abstract, or is marked failed.
-            note = ""
-            if p.pdf_url:
-                try:
-                    data = await download_pdf(client, p.pdf_url, max_pdf_bytes)
-                    n = await ingest_pdf(pool, sid, data, cfg)
-                except Exception as e:
-                    log.warning("pdf ingest failed for doi=%s: %s: %s", p.doi, e.__class__.__name__, e)
-                    note = f"pdf failed ({e.__class__.__name__}: {e}); "
+                if sid is None:  # same DOI already in this project: reuse its stored state
+                    row = await pool.fetchrow(
+                        """SELECT s.id, s.fulltext::text AS fulltext,
+                                  (SELECT count(*) FROM chunks c WHERE c.source_id = s.id) AS n
+                           FROM sources s WHERE project_id=$1 AND doi=$2""",
+                        project_id, p.doi,
+                    )
+                    if row is not None:
+                        return SourceResult(row["id"], p.doi, p.title, row["fulltext"], row["n"], "reused")
                 else:
-                    if store_pdf:
-                        try:
-                            key = f"projects/{project_id}/sources/{sid}.pdf"
-                            await asyncio.to_thread(store_pdf, key, data)
-                            await pool.execute("UPDATE sources SET storage_key=$2 WHERE id=$1", sid, key)
-                        except Exception as e:  # the text is already indexed; archiving is best-effort
-                            log.warning("pdf archive failed for doi=%s: %s: %s", p.doi, e.__class__.__name__, e)
-                    emit("ingested", {"doi": p.doi, "fulltext": "full_text", "chunks": n})
-                    return SourceResult(sid, p.doi, p.title, "full_text", n)
-
-            if p.abstract:
-                try:
-                    n = await ingest_abstract(pool, sid, p.abstract, cfg)
-                except Exception as e:
-                    log.warning("abstract ingest failed for doi=%s: %s: %s", p.doi, e.__class__.__name__, e)
                     await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", sid)
-                    return SourceResult(sid, p.doi, p.title, "failed", 0,
-                                        note + f"abstract failed ({e.__class__.__name__}: {e})")
-                if note:
-                    # Record the fallback (with the download failure reason) in the
-                    # logs: the stored row only carries fulltext='abstract_only',
-                    # which cannot tell "no PDF offered" from "PDF download failed".
-                    log.warning("pdf fallback to abstract for doi=%s: %s", p.doi, note.rstrip("; "))
-                emit("ingested", {"doi": p.doi, "fulltext": "abstract_only", "chunks": n})
-                return SourceResult(sid, p.doi, p.title, "abstract_only", n, note + "abstract fallback")
-
+                    return SourceResult(sid, p.doi, p.title, "failed", 0, note)
+            except Exception:
+                log.warning("could not record cut-off source failed for doi=%s", p.doi)
+            # Last resort: skip the paper. The batch still completes without it.
+            return None
+        try:
             await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", sid)
-            return SourceResult(sid, p.doi, p.title, "failed", 0, note + "no text available")
+        except Exception:
+            log.warning("could not mark cut-off source failed for doi=%s", p.doi)
+        return SourceResult(sid, p.doi, p.title, "failed", 0, note)
 
-    async def one(p: Paper) -> SourceResult | None:
-        # A stalled paper must not freeze the batch: it gets its own deadline, and a paper that misses
-        # it is recorded failed like any other paper failure, so gather() completes and the run continues
-        # with the papers that stored. This holds even for a paper that never got a store slot (all
-        # slots held by stalled papers, or its INSERT stalled): its timeout is recorded as a failed
-        # source instead of raising, because one slow paper must never sink the whole run with a bare
-        # TimeoutError. Only the per-paper timeout is caught here: an outer cancellation (the run being
-        # cancelled, or the run timeout) raises CancelledError, which must keep propagating so the run
-        # itself stops instead of limping on paper by paper.
+    async def one(p: Paper, state: dict) -> SourceResult | None:
+        # A stalled paper must not freeze the batch: once it holds a store slot it gets its own
+        # deadline, and a paper that misses it is recorded failed like any other paper failure, so the
+        # batch completes and the run continues with the papers that stored. The slot is taken BEFORE
+        # the deadline clock starts, so time spent queued behind slow papers does not eat the paper's
+        # own budget and fail it before it even starts; the batch budget below bounds the total wait.
+        # Only the per-paper timeout is caught here: an outer cancellation (the run being cancelled,
+        # the run timeout, or the batch budget) raises CancelledError, which must keep propagating.
         # Honest limit: wait_for cannot stop a sync embedding thread already running (to_thread) or a
         # boto3 call inside one — the await is cancelled promptly, but the thread finishes in the
         # background. The run still ends on time and frees its slot; the thread cannot block a retry.
-        state: dict = {}
-        try:
-            return await asyncio.wait_for(_store_one(p, state), per_paper_timeout_s)
-        except asyncio.TimeoutError:
-            sid = state.get("sid")
-            if sid is None:
-                # No row exists to mark failed yet: record the paper as a failed source now. The
-                # INSERT is a fast local write (the stall was the download/embed, never the INSERT),
-                # and ON CONFLICT covers the case where the cancelled store did insert after all.
-                log.warning("paper store timed out for doi=%s after %ss (before its store started)",
-                            p.doi, per_paper_timeout_s)
-                try:
-                    sid = await pool.fetchval(
-                        INSERT_SOURCE, project_id, p.origin, p.doi, p.title, p.authors, p.venue,
-                        p.year, p.cited_by_count, p.abstract, p.source_url, p.pdf_url, in_library,
-                    )
-                    if sid is None:  # same DOI already in this project: reuse its stored state
-                        row = await pool.fetchrow(
-                            """SELECT s.id, s.fulltext::text AS fulltext,
-                                      (SELECT count(*) FROM chunks c WHERE c.source_id = s.id) AS n
-                               FROM sources s WHERE project_id=$1 AND doi=$2""",
-                            project_id, p.doi,
-                        )
-                        if row is not None:
-                            return SourceResult(row["id"], p.doi, p.title, row["fulltext"], row["n"], "reused")
-                    else:
-                        await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", sid)
-                        return SourceResult(sid, p.doi, p.title, "failed", 0,
-                                            f"timed out after {per_paper_timeout_s:g}s")
-                except Exception:
-                    log.warning("could not record timed-out source failed for doi=%s", p.doi)
-                # Last resort: skip the paper. The batch still completes without it.
-                return None
-            log.warning("paper store timed out for doi=%s after %ss", p.doi, per_paper_timeout_s)
+        async with sem:
             try:
-                await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", sid)
-            except Exception:
-                log.warning("could not mark timed-out source failed for doi=%s", p.doi)
-            return SourceResult(sid, p.doi, p.title, "failed", 0,
-                                f"timed out after {per_paper_timeout_s:g}s")
+                return await asyncio.wait_for(_store_one(p, state), per_paper_timeout_s)
+            except asyncio.TimeoutError:
+                log.warning("paper store timed out for doi=%s after %ss", p.doi, per_paper_timeout_s)
+                return await _record_failed(p, state, f"timed out after {per_paper_timeout_s:g}s")
 
-    return [r for r in await asyncio.gather(*(one(p) for p in papers)) if r is not None]
+    if not papers:
+        return []
+    states: list[dict] = [{} for _ in papers]
+    tasks = [asyncio.create_task(one(p, state)) for p, state in zip(papers, states)]
+    try:
+        _done, pending = await asyncio.wait(tasks, timeout=ingest_budget_s)
+    except asyncio.CancelledError:
+        # The run itself is being cancelled: asyncio.wait does not cancel its tasks, so do it here
+        # and let the cancellation propagate, exactly as gather() would have.
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    if pending:
+        # Budget spent: cut off whatever is still storing (or still queued) and record it failed, so
+        # the batch returns on time with the papers that stored instead of freezing the run.
+        log.warning("ingest budget of %ss spent with %d of %d papers unfinished",
+                    ingest_budget_s, len(pending), len(papers))
+        for t in pending:
+            t.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+    results: list[SourceResult] = []
+    for p, state, t in zip(papers, states, tasks):
+        if t.cancelled():
+            recorded = await _record_failed(
+                p, state, f"timed out after {ingest_budget_s:g}s (ingest budget)")
+            if recorded is not None:
+                results.append(recorded)
+        elif t.result() is not None:
+            results.append(t.result())
+    return results

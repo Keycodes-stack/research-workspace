@@ -1,8 +1,9 @@
 """Timeouts and cancel for evidence runs (pure Python; no database).
 
-The live run is bounded three ways: each paper gets its own deadline inside the store phase, the whole
+The live run is bounded four ways: each paper gets its own deadline inside the store phase (counted
+from when its store starts, not from queueing), the whole store phase gets one budget, the whole
 guarded run gets one deadline, and a running run can be cancelled. These tests prove each bound fires
-quickly, with a tiny timeout or a hanging fake — never by waiting out the real 180s / 900s values.
+quickly, with a tiny timeout or a hanging fake — never by waiting out the real 120s / 360s / 900s values.
 The LIST_CHATS failed-inclusion change is covered by the database tests in test_chats_list_db.py.
 """
 import asyncio
@@ -15,6 +16,7 @@ from fastapi import HTTPException
 
 from app import evidence
 from app.ingest import service as ingest_service
+from app.ingest.download import PdfDownloadError
 from app.ingest.embeddings import HashEmbedder
 from app.ingest.service import IngestConfig, build_session_sources
 from app.ingest.tokenizer import RegexTokenizer
@@ -79,8 +81,8 @@ def test_stalled_paper_times_out_and_the_phase_completes(monkeypatch):
 
 
 def test_paper_waiting_for_a_slot_times_out_and_the_phase_completes(monkeypatch):
-    """A paper that never gets a store slot (the one slot is held by a stalled paper) is recorded
-    failed when its own deadline passes — it must not raise and kill the whole phase with a bare
+    """A paper queued behind a stalled one still gets its own deadline once its store starts, and is
+    recorded failed when that passes — it must not raise and kill the whole phase with a bare
     TimeoutError, which is what left the chat showing just "TimeoutError" with nothing stored."""
     monkeypatch.setattr(ingest_service, "download_pdf", hanging_download)
     pool = FakePool()
@@ -103,6 +105,66 @@ def test_paper_waiting_for_a_slot_times_out_and_the_phase_completes(monkeypatch)
     assert by["10.1/queued"].fulltext == "failed" and "timed out" in by["10.1/queued"].note
     # the queued paper got a failed source row of its own, like any other paper failure
     assert any("UPDATE sources SET fulltext='failed'" in sql for sql, _ in pool.executed)
+
+
+def test_ingest_budget_returns_with_what_stored_and_records_the_rest_failed(monkeypatch):
+    """Papers still storing when the batch budget runs out are cut off and recorded failed, papers
+    that already finished keep their results, and the batch returns promptly — the run reaches the
+    models with whatever stored instead of dying at the 900s run cap with nothing read."""
+    monkeypatch.setattr(ingest_service, "download_pdf", hanging_download)
+    pool = FakePool()
+    papers = [
+        Paper(title="Nothing", doi="10.1/none"),     # no PDF, no abstract: finishes fast on its own
+        Paper(title="Hung A", doi="10.1/hung-a", abstract="Hung abstract.",
+              pdf_url="https://x.test/hung-a.pdf"),
+        Paper(title="Hung B", doi="10.1/hung-b", abstract="Hung abstract.",
+              pdf_url="https://x.test/hung-b.pdf"),
+    ]
+
+    async def go():
+        return await build_session_sources(pool, uuid4(), papers, CFG, client=None,
+                                           per_paper_timeout_s=60, ingest_budget_s=0.2)
+
+    started = time.monotonic()
+    results = asyncio.run(go())
+    assert time.monotonic() - started < 5
+    by = {r.doi: r for r in results}
+    assert by["10.1/none"].fulltext == "failed" and "no text available" in by["10.1/none"].note
+    for doi in ("10.1/hung-a", "10.1/hung-b"):
+        assert by[doi].fulltext == "failed" and "ingest budget" in by[doi].note
+    # the cut-off sources were marked failed in the store, like any other paper failure
+    assert any("UPDATE sources SET fulltext='failed'" in sql for sql, _ in pool.executed)
+
+
+def test_queue_wait_does_not_consume_the_paper_budget(monkeypatch):
+    """The per-paper deadline starts when the store starts, not when the paper queues: with one slot,
+    a slow first paper must not leave the second paper no budget of its own. Both papers here need
+    most of their deadline for the download alone, so the second only finishes if its clock starts
+    after the first releases the slot."""
+    async def slow_failing_download(client, url, max_bytes):
+        await asyncio.sleep(0.25 if "first" in url else 0.2)
+        raise PdfDownloadError("HTTP 403")
+
+    monkeypatch.setattr(ingest_service, "download_pdf", slow_failing_download)
+    pool = FakePool()
+    papers = [
+        Paper(title="First", doi="10.1/first", pdf_url="https://x.test/first.pdf"),
+        Paper(title="Second", doi="10.1/second", pdf_url="https://x.test/second.pdf"),
+    ]
+
+    async def go():
+        return await build_session_sources(pool, uuid4(), papers, CFG, client=None,
+                                           concurrency=1, per_paper_timeout_s=0.3, ingest_budget_s=10)
+
+    started = time.monotonic()
+    results = asyncio.run(go())
+    assert time.monotonic() - started < 5
+    by = {r.doi: r for r in results}
+    # both downloads failed within their own budget, so both end as ordinary pdf failures with no
+    # abstract to fall back on — neither is a timeout
+    for doi in ("10.1/first", "10.1/second"):
+        assert by[doi].fulltext == "failed" and "no text available" in by[doi].note
+        assert "timed out" not in by[doi].note
 
 
 def test_outer_cancellation_is_not_swallowed_as_a_paper_failure(monkeypatch):

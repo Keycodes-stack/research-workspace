@@ -420,7 +420,13 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
         source_ids = list(dict.fromkeys([*source_ids, *[r.source_id for r in results if r.chunks]]))
 
     # 2. Passages: the best passage of each source, in reading order, within the evidence token budget.
-    q = await asyncio.to_thread(embedder.embed_query, search_text(project, wp))
+    # The query embed is one short encode; bound it so wedged embedding threads fail the run plainly
+    # here instead of hanging it until the 900s run cap.
+    try:
+        q = await asyncio.wait_for(
+            asyncio.to_thread(embedder.embed_query, search_text(project, wp)), 60)
+    except asyncio.TimeoutError:
+        raise RuntimeError("The research could not finish. Run it again.") from None
     hits = [h for h in await store.search_per_source(pool, q, source_ids, cfg.evidence_passages_per_source)
             if h.intact()]
     best = max((h.similarity for h in hits), default=None)

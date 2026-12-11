@@ -2,6 +2,7 @@
 import hashlib
 import os
 import re
+import threading
 from typing import Protocol
 
 import numpy as np
@@ -27,16 +28,22 @@ class BgeEmbedder:
 
         torch.set_num_threads(os.cpu_count() or 4)  # use every core; measured ~20% faster than the default
         self._model = SentenceTransformer(model_name)
+        # One encode at a time: each encode already uses every core, so concurrent encodes (up to
+        # 2 runs x 3 ingest slots) only thrash the CPU and stretch each other from seconds to
+        # minutes, wedging paper stores until the run timeout. Serialised, each encode is fast.
+        self._lock = threading.Lock()
 
     def embed_documents(self, texts: list[str]) -> np.ndarray:
-        return self._model.encode(
-            texts, batch_size=8, normalize_embeddings=True, convert_to_numpy=True
-        ).astype(np.float32)
+        with self._lock:
+            return self._model.encode(
+                texts, batch_size=8, normalize_embeddings=True, convert_to_numpy=True
+            ).astype(np.float32)
 
     def embed_query(self, text: str) -> np.ndarray:
-        return self._model.encode(
-            BGE_QUERY_PREFIX + text, normalize_embeddings=True, convert_to_numpy=True
-        ).astype(np.float32)
+        with self._lock:
+            return self._model.encode(
+                BGE_QUERY_PREFIX + text, normalize_embeddings=True, convert_to_numpy=True
+            ).astype(np.float32)
 
 
 class HashEmbedder:
