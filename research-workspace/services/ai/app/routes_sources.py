@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from dataclasses import asdict
 from uuid import UUID
 
@@ -12,13 +13,24 @@ from .clients import get_pool, get_s3
 from .config import get_settings
 from .deps import get_embedder, get_tokenizer, make_ingest_config
 from .ingest import store
-from .ingest.extraction import NoExtractableText, PdfError
+from .ingest.extraction import PdfError
 from .ingest.service import build_session_sources, ingest_pdf
 from .retrieval.http import make_client
 from .retrieval.models import DiscoveryQuery, Origin, Paper, normalize_doi
 from .retrieval.pipeline import discover
 
 MIN_SOURCES_TO_SKIP = 10
+
+log = logging.getLogger(__name__)
+
+
+async def _embed_query(embedder, text: str):
+    """Embed a search query with a generous bound: a wedged embedder answers 503 with a plain
+    message instead of hanging the request. Cancellation still propagates."""
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(embedder.embed_query, text), 120)
+    except asyncio.TimeoutError:
+        raise HTTPException(503, "Search is busy. Try again in a moment.") from None
 
 # Every route here is scoped to a project the caller is a member of (404 otherwise); writing needs 'researcher'.
 router = APIRouter(
@@ -54,15 +66,35 @@ async def upload_pdf(
         project_id, title or filename.rsplit(".", 1)[0], filename,
     )
     key = f"projects/{project_id}/sources/{source_id}.pdf"
-    await asyncio.to_thread(s3.put_object, Bucket=s.s3_bucket, Key=key, Body=data)
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(s3.put_object, Bucket=s.s3_bucket, Key=key, Body=data), 60)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("pdf archive failed for uploaded source %s", source_id)
+        try:
+            await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", source_id)
+        except Exception:
+            log.warning("could not mark uploaded source %s failed", source_id)
+        raise HTTPException(502, "The PDF could not be stored. Try again.") from None
     await pool.execute("UPDATE sources SET storage_key=$2 WHERE id=$1", source_id, key)
 
     try:
-        n = await ingest_pdf(pool, source_id, data, make_ingest_config(embedder, tokenizer))
-    except NoExtractableText as e:
+        # Generous bound: a big PDF must succeed, not error; only a truly stuck ingest is cut off.
+        n = await asyncio.wait_for(
+            ingest_pdf(pool, source_id, data, make_ingest_config(embedder, tokenizer)), 1800)
+    except PdfError as e:  # includes NoExtractableText; ingest_pdf already marked the source failed
         raise HTTPException(422, str(e))
-    except PdfError as e:
-        raise HTTPException(422, str(e))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("uploaded pdf ingest failed for source %s", source_id)
+        try:
+            await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", source_id)
+        except Exception:
+            log.warning("could not mark uploaded source %s failed", source_id)
+        raise HTTPException(500, "The PDF could not be processed. Try again.") from None
     await audit(pool, project_id, user, "source.upload", "source", source_id, filename=filename, chunks=n)
     return {"source_id": str(source_id), "chunks": n, "filename": filename}
 
@@ -86,7 +118,7 @@ async def search(
         "SELECT id FROM sources WHERE project_id=$1 AND id = ANY($2::uuid[])",
         project_id, req.source_ids,
     )
-    q = await asyncio.to_thread(embedder.embed_query, req.query)
+    q = await _embed_query(embedder, req.query)
     hits = await store.search_chunks(pool, q, [r["id"] for r in allowed], req.top_k)
     return {
         "hits": [{**asdict(h), "intact": h.intact()} for h in hits],
@@ -134,7 +166,7 @@ async def discover_and_ingest(
         known = await pool.fetch(
             "SELECT id FROM sources WHERE project_id=$1 AND origin <> 'user_upload'", project_id)
         if len(known) >= MIN_SOURCES_TO_SKIP:
-            q = await asyncio.to_thread(embedder.embed_query, req.question)
+            q = await _embed_query(embedder, req.question)
             hits = await store.search_chunks(pool, q, [r["id"] for r in known], 3)
             top = max((h.similarity for h in hits), default=0.0)
             if top >= s.similarity_threshold:

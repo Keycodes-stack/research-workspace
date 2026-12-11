@@ -154,7 +154,9 @@ async def sweep_stale(pool) -> None:
            WHERE status IN ('queued', 'running')""")
 
 
-RETRY_PAUSES_S = (60, 180)     # the models are often busy for a minute; wait before the next attempts
+RETRY_PAUSES_S = (60, 180, 300, 600)  # models busy: wait, then try again — 5 attempts in all, pauses
+# totalling 19 minutes, still well inside the 7200s run cap. Completion beats speed: a busy provider
+# must not fail the research.
 # One run gets at most this long in total, retries and their pauses included. Completion beats speed:
 # the cap is a last-resort bound for a truly dead run (a hung download, a stuck embedding, the models
 # never answering), set far above any healthy run so a slow run still finishes. Past it the run is
@@ -368,6 +370,17 @@ async def _research_row(pool, task_id: UUID):
            WHERE t.id = $1""", task_id)
 
 
+async def _existing_source_ids(pool, project_id: UUID, source_ids: list) -> list:
+    """Fallback when the online search fails: every project source that already holds text, plus
+    whatever the run had already selected (uploads), deduplicated in order. The models then answer
+    from existing evidence instead of the run failing on a search outage."""
+    rows = await pool.fetch(
+        """SELECT s.id FROM sources s WHERE s.project_id = $1
+           AND EXISTS (SELECT 1 FROM chunks c WHERE c.source_id = s.id)""",
+        project_id)
+    return list(dict.fromkeys([*source_ids, *[r["id"] for r in rows]]))
+
+
 async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
     pool = await get_pool()
     cfg = get_settings()
@@ -416,9 +429,23 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
 
     embedder, tokenizer, s3 = get_embedder(), get_tokenizer(), get_s3()
     if row["mode"] != "closed_repository" and online:
-        results, _picked, _found, _stats = await search_and_store(
-            pool, s3, embedder, tokenizer, cfg, project_id, task_id, search_text(project, wp), reuse_known=True)
-        source_ids = list(dict.fromkeys([*source_ids, *[r.source_id for r in results if r.chunks]]))
+        try:
+            results, _picked, _found, _stats = await search_and_store(
+                pool, s3, embedder, tokenizer, cfg, project_id, task_id, search_text(project, wp), reuse_known=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A search outage must not fail the research: continue with the evidence the project
+            # already holds. Only a project with no stored text at all reaches the no-passage
+            # complete path below.
+            log.exception("online search failed for task %s; continuing with existing sources", task_id)
+            progress(task_id, "Online search failed. Continuing with the papers already in this project...")
+            try:
+                source_ids = await _existing_source_ids(pool, project_id, source_ids)
+            except Exception:
+                log.exception("could not load existing sources for task %s", task_id)
+        else:
+            source_ids = list(dict.fromkeys([*source_ids, *[r.source_id for r in results if r.chunks]]))
 
     # 2. Passages: the best passage of each source, in reading order, within the evidence token budget.
     # The query embed is one short encode; bound it generously so a wedged embedder fails the run

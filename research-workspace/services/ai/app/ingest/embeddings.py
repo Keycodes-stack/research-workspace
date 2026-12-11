@@ -36,7 +36,7 @@ class BgeEmbedder:
     def embed_documents(self, texts: list[str]) -> np.ndarray:
         with self._lock:
             return self._model.encode(
-                texts, batch_size=8, normalize_embeddings=True, convert_to_numpy=True
+                texts, batch_size=32, normalize_embeddings=True, convert_to_numpy=True
             ).astype(np.float32)
 
     def embed_query(self, text: str) -> np.ndarray:

@@ -351,3 +351,75 @@ def test_failed_source_is_healed_on_the_next_run(monkeypatch):
     # PDF still broken, so the stored abstract carries it: healed, not failed
     assert results[0].source_id == sid
     assert results[0].fulltext == "abstract_only" and results[0].chunks >= 1
+
+
+# ---- parallel pre-download ---------------------------------------------------------------------
+
+def test_downloads_run_in_parallel_not_behind_each_other(monkeypatch):
+    """All picked papers' PDFs download together before the store phase: three 0.3s downloads finish
+    in about 0.3s of wall time, not 0.9s queued one behind another. Each then falls back to its
+    abstract and stores."""
+    async def slow_broken_download(client, url, max_bytes):
+        await asyncio.sleep(0.3)
+        raise PdfDownloadError("HTTP 403")
+
+    monkeypatch.setattr(ingest_service, "download_pdf", slow_broken_download)
+    pool = FakePool()
+    papers = [
+        Paper(title=f"P{i}", doi=f"10.1/p{i}", abstract=f"Abstract {i}.",
+              pdf_url=f"https://x.test/p{i}.pdf")
+        for i in range(3)
+    ]
+
+    async def go():
+        return await build_session_sources(pool, uuid4(), papers, CFG, client=None)
+
+    started = time.monotonic()
+    results = asyncio.run(go())
+    assert time.monotonic() - started < 0.75
+    assert len(results) == 3
+    assert all(r.fulltext == "abstract_only" and r.chunks >= 1 for r in results)
+
+
+def test_prefetched_download_error_still_falls_back_to_abstract(monkeypatch):
+    """A download that fails in the parallel prefetch is delivered to the paper's store exactly like
+    an inline failure: same note, same abstract fallback, paper stored."""
+    async def broken_download(client, url, max_bytes):
+        raise PdfDownloadError("response is not a PDF")
+
+    monkeypatch.setattr(ingest_service, "download_pdf", broken_download)
+    pool = FakePool()
+    papers = [Paper(title="Broken", doi="10.1/broken", abstract="Usable abstract.",
+                    pdf_url="https://x.test/broken.pdf")]
+
+    async def go():
+        return await build_session_sources(pool, uuid4(), papers, CFG, client=None)
+
+    results = asyncio.run(go())
+    assert len(results) == 1
+    assert results[0].fulltext == "abstract_only" and results[0].chunks >= 1
+    assert "pdf failed" in results[0].note
+
+
+# ---- research must complete --------------------------------------------------------------------
+
+def test_search_failure_fallback_uses_existing_project_sources():
+    """When the online search raises, the run continues from evidence already in the project: every
+    source holding text, plus the uploads already selected, deduplicated in order."""
+    upload, stored_a, stored_b = uuid4(), uuid4(), uuid4()
+
+    class Pool(FakePool):
+        async def fetch(self, sql, *args):
+            assert "EXISTS" in sql and "chunks" in sql     # only sources that actually hold text
+            return [{"id": stored_a}, {"id": upload}, {"id": stored_b}]
+
+    async def go():
+        return await evidence._existing_source_ids(Pool(), uuid4(), [upload])
+
+    assert asyncio.run(go()) == [upload, stored_a, stored_b]
+
+
+def test_model_retry_pauses_give_five_attempts():
+    """Busy models are retried through four pauses (five attempts), still inside the run cap."""
+    assert evidence.RETRY_PAUSES_S == (60, 180, 300, 600)
+    assert sum(evidence.RETRY_PAUSES_S) < evidence.RUN_TIMEOUT_S

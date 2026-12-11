@@ -10,7 +10,7 @@ def make_client(contact_email: str = "") -> httpx.AsyncClient:
     if contact_email:
         ua += f" (mailto:{contact_email})"
     return httpx.AsyncClient(
-        headers={"User-Agent": ua}, timeout=30.0, follow_redirects=True
+        headers={"User-Agent": ua}, timeout=20.0, follow_redirects=True
     )
 
 

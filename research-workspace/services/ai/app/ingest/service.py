@@ -81,7 +81,7 @@ PER_PAPER_TIMEOUT_S = 600
 
 # A single PDF download gets at most this long: a slow-drip server must not hold the paper (and its
 # store slot) forever. Missing it is just a pdf failure, so the paper still falls back to its abstract.
-DOWNLOAD_TIMEOUT_S = 180
+DOWNLOAD_TIMEOUT_S = 60
 
 # The whole store phase gets at most this long, however many papers are queued: papers still unfinished
 # when the budget runs out are recorded failed and the batch returns with whatever stored, so the run
@@ -127,8 +127,13 @@ async def build_session_sources(
     ingest_budget_s: papers still unfinished then are recorded failed, never raised."""
     emit = on_event or (lambda s, d: None)
     sem = asyncio.Semaphore(concurrency)
+    # PDF downloads are launched together before the store phase (filled in below, keyed by paper
+    # index) so they run in parallel instead of queueing behind other papers' extract/embed work
+    # inside the store slots. Each store still awaits its own download under its per-paper deadline,
+    # and the batch budget and outer cancellation still bound the whole phase exactly as before.
+    prefetched: dict[int, asyncio.Task] = {}
 
-    async def _store_one(p: Paper, state: dict) -> SourceResult:
+    async def _store_one(p: Paper, state: dict, index: int) -> SourceResult:
         sid = await pool.fetchval(
                 INSERT_SOURCE, project_id, p.origin, p.doi, p.title, p.authors, p.venue,
                 p.year, p.cited_by_count, p.abstract, p.source_url, p.pdf_url, in_library,
@@ -158,8 +163,14 @@ async def build_session_sources(
         note = ""
         if pdf_url:
             try:
-                data = await asyncio.wait_for(
-                    download_pdf(client, pdf_url, max_pdf_bytes), DOWNLOAD_TIMEOUT_S)
+                prefetch = prefetched.get(index)
+                if prefetch is not None and pdf_url == p.pdf_url:
+                    data = await prefetch
+                else:
+                    # The heal path merged a stored pdf_url that was not prefetched (the fresh
+                    # search result had none): download it inline, as before.
+                    data = await asyncio.wait_for(
+                        download_pdf(client, pdf_url, max_pdf_bytes), DOWNLOAD_TIMEOUT_S)
                 n = await ingest_pdf(pool, sid, data, cfg)
             except Exception as e:
                 log.warning("pdf ingest failed for doi=%s: %s: %s", p.doi, e.__class__.__name__, e)
@@ -230,7 +241,7 @@ async def build_session_sources(
             log.warning("could not mark cut-off source failed for doi=%s", p.doi)
         return SourceResult(sid, p.doi, p.title, "failed", 0, note)
 
-    async def one(p: Paper, state: dict) -> SourceResult | None:
+    async def one(p: Paper, state: dict, index: int) -> SourceResult | None:
         # A stalled paper must not freeze the batch: once it holds a store slot it gets its own
         # deadline, and a paper that misses it is recorded failed like any other paper failure, so the
         # batch completes and the run continues with the papers that stored. The slot is taken BEFORE
@@ -243,15 +254,39 @@ async def build_session_sources(
         # background. The run still ends on time and frees its slot; the thread cannot block a retry.
         async with sem:
             try:
-                return await asyncio.wait_for(_store_one(p, state), per_paper_timeout_s)
+                return await asyncio.wait_for(_store_one(p, state, index), per_paper_timeout_s)
             except asyncio.TimeoutError:
                 log.warning("paper store timed out for doi=%s after %ss", p.doi, per_paper_timeout_s)
                 return await _record_failed(p, state, f"timed out after {per_paper_timeout_s:g}s")
 
     if not papers:
         return []
+    # Launch every PDF download now, in parallel (bounded), before any store slot is taken: a slow
+    # host then overlaps the other papers' work instead of holding a store slot. Each download keeps
+    # its own deadline; a failure (including that deadline) is delivered to the paper's store, which
+    # records the same note and abstract fallback as an inline download failure did.
+    download_sem = asyncio.Semaphore(8)
+
+    async def _prefetch(p: Paper) -> bytes:
+        async with download_sem:
+            return await asyncio.wait_for(
+                download_pdf(client, p.pdf_url, max_pdf_bytes), DOWNLOAD_TIMEOUT_S)
+
+    prefetched.update(
+        (i, asyncio.create_task(_prefetch(p))) for i, p in enumerate(papers) if p.pdf_url
+    )
+
+    async def _stop_prefetches() -> None:
+        # Downloads nobody ended up awaiting (reused papers, cut-off stores) must not outlive the
+        # batch or leak unretrieved exceptions.
+        for t in prefetched.values():
+            if not t.done():
+                t.cancel()
+        if prefetched:
+            await asyncio.gather(*prefetched.values(), return_exceptions=True)
+
     states: list[dict] = [{} for _ in papers]
-    tasks = [asyncio.create_task(one(p, state)) for p, state in zip(papers, states)]
+    tasks = [asyncio.create_task(one(p, state, i)) for i, (p, state) in enumerate(zip(papers, states))]
     try:
         _done, pending = await asyncio.wait(tasks, timeout=ingest_budget_s)
     except asyncio.CancelledError:
@@ -260,6 +295,7 @@ async def build_session_sources(
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await _stop_prefetches()
         raise
     if pending:
         # Budget spent: cut off whatever is still storing (or still queued) and record it failed, so
@@ -278,4 +314,5 @@ async def build_session_sources(
                 results.append(recorded)
         elif t.result() is not None:
             results.append(t.result())
+    await _stop_prefetches()
     return results
