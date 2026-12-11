@@ -134,22 +134,32 @@ async def build_session_sources(
                 p.year, p.cited_by_count, p.abstract, p.source_url, p.pdf_url, in_library,
             )
         state["sid"] = sid
-        if sid is None:  # same DOI already in this project: reuse it
+        pdf_url, abstract = p.pdf_url, p.abstract
+        if sid is None:  # same DOI already in this project
             row = await pool.fetchrow(
-                """SELECT s.id, s.fulltext::text AS fulltext,
+                """SELECT s.id, s.fulltext::text AS fulltext, s.abstract, s.pdf_url,
                           (SELECT count(*) FROM chunks c WHERE c.source_id = s.id) AS n
                    FROM sources s WHERE project_id=$1 AND doi=$2""",
                 project_id, p.doi,
             )
-            return SourceResult(row["id"], p.doi, p.title, row["fulltext"], row["n"], "reused")
+            if row["n"] or row["fulltext"] != "failed":
+                return SourceResult(row["id"], p.doi, p.title, row["fulltext"], row["n"], "reused")
+            # A failed row with no chunks must not poison the paper forever: earlier stalls marked
+            # top papers failed before their abstract fallback could run, and every later run then
+            # reused the failed state and read nothing. Heal it: retry the ingest on the same row,
+            # merging whatever the fresh search result and the stored row each have.
+            sid = row["id"]
+            state["sid"] = sid
+            pdf_url = pdf_url or row["pdf_url"]
+            abstract = abstract or row["abstract"]
 
         # One paper must never sink the whole batch: any failure (download, parser, S3, embedder, DB)
         # is logged and the paper falls back to its abstract, or is marked failed.
         note = ""
-        if p.pdf_url:
+        if pdf_url:
             try:
                 data = await asyncio.wait_for(
-                    download_pdf(client, p.pdf_url, max_pdf_bytes), DOWNLOAD_TIMEOUT_S)
+                    download_pdf(client, pdf_url, max_pdf_bytes), DOWNLOAD_TIMEOUT_S)
                 n = await ingest_pdf(pool, sid, data, cfg)
             except Exception as e:
                 log.warning("pdf ingest failed for doi=%s: %s: %s", p.doi, e.__class__.__name__, e)
@@ -165,9 +175,9 @@ async def build_session_sources(
                 emit("ingested", {"doi": p.doi, "fulltext": "full_text", "chunks": n})
                 return SourceResult(sid, p.doi, p.title, "full_text", n)
 
-        if p.abstract:
+        if abstract:
             try:
-                n = await ingest_abstract(pool, sid, p.abstract, cfg)
+                n = await ingest_abstract(pool, sid, abstract, cfg)
             except Exception as e:
                 log.warning("abstract ingest failed for doi=%s: %s: %s", p.doi, e.__class__.__name__, e)
                 await pool.execute("UPDATE sources SET fulltext='failed' WHERE id=$1", sid)

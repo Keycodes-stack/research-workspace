@@ -28,13 +28,14 @@ CFG = IngestConfig(embedder=HashEmbedder(), tokenizer=RegexTokenizer())
 class FakePool:
     """A pool that records statements; the source INSERT answers with a fresh id."""
 
-    def __init__(self, row=None):
+    def __init__(self, row=None, conflict=False):
         self.row = row            # what fetchrow returns (a dict-like row, or None)
+        self.conflict = conflict  # INSERT answers None: the DOI is already in the project
         self.executed = []        # (sql, args) in order
 
     async def fetchval(self, sql, *args):
         if "INSERT INTO sources" in sql:
-            return uuid4()
+            return None if self.conflict else uuid4()
         return None
 
     async def fetchrow(self, sql, *args):
@@ -43,6 +44,39 @@ class FakePool:
     async def execute(self, sql, *args):
         self.executed.append((sql, args))
         return "UPDATE 1"
+
+    def acquire(self):
+        pool = self
+
+        class _Conn:
+            async def fetchval(self, sql, *args):
+                return None
+
+            async def executemany(self, sql, rows):
+                pool.executed.append((sql, tuple(rows)))
+
+            async def execute(self, sql, *args):
+                pool.executed.append((sql, args))
+                return "UPDATE 1"
+
+            def transaction(self):
+                class _Tx:
+                    async def __aenter__(self):
+                        return None
+
+                    async def __aexit__(self, *exc):
+                        return False
+
+                return _Tx()
+
+        class _Acquire:
+            async def __aenter__(self):
+                return _Conn()
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return _Acquire()
 
 
 def run_updates(pool):
@@ -292,3 +326,28 @@ def test_finished_job_is_forgotten_by_the_registry():
 
     tid = asyncio.run(go())
     assert tid not in evidence._background
+
+
+def test_failed_source_is_healed_on_the_next_run(monkeypatch):
+    """A source marked failed by an earlier stall (no chunks) must be re-ingested when the paper is
+    picked again, not reused as failed forever — that poisoning left runs reading 1-3 papers."""
+    async def broken_download(*args, **kwargs):
+        raise PdfDownloadError("response is not a PDF")
+
+    monkeypatch.setattr(ingest_service, "download_pdf", broken_download)
+    sid = uuid4()
+    pool = FakePool(
+        row={"id": sid, "fulltext": "failed", "n": 0,
+             "abstract": "Stored abstract text.", "pdf_url": "https://x.test/p.pdf"},
+        conflict=True,
+    )
+    papers = [Paper(title="Poisoned", doi="10.1/poisoned", pdf_url="https://x.test/p.pdf")]
+
+    async def go():
+        return await build_session_sources(pool, uuid4(), papers, CFG, client=None)
+
+    results = asyncio.run(go())
+    assert len(results) == 1
+    # PDF still broken, so the stored abstract carries it: healed, not failed
+    assert results[0].source_id == sid
+    assert results[0].fulltext == "abstract_only" and results[0].chunks >= 1
