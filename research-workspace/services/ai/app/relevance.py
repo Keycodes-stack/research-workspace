@@ -16,7 +16,7 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-SIMILARITY_THRESHOLD = 0.50   # between measured junk (<=0.48) and relevant (>=0.60)
+SIMILARITY_THRESHOLD = 0.55   # measured junk <=0.48, relevant >=0.60; 0.50 let 3 junk titles through live (14 Dec)
 KEEP_AT_LEAST = 3             # all below threshold: keep the closest few, research still completes
 QUERY_TIMEOUT_S = 120
 DOCUMENTS_TIMEOUT_S = 300
