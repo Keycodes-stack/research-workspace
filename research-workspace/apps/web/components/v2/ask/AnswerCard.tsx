@@ -15,6 +15,7 @@ const KIND = {
   consensus: { title: "Answer", badge: "Both models checked", tone: "bg-[#ECFDF3] text-[#067647]" },
   disagreement: { title: "The models disagree", badge: "No single answer", tone: "bg-[#FFFAEB] text-[#B54708]" },
   insufficient_evidence: { title: "No answer in the sources", badge: "Not answered", tone: "bg-[#F2F4F7] text-[#344054]" },
+  papers: { title: "Papers found", badge: "Literature search", tone: "bg-[#EFF8FF] text-[#175CD3]" },
 } as const;
 
 const Refs = ({ ns }: { ns: number[] }) =>
@@ -60,7 +61,34 @@ function SourceList({ sources }: { sources: CitedSource[] }) {
 }
 
 export default function AnswerCard({ result }: { result: AskResult }) {
-  const k = KIND[result.kind];
+  const k = KIND[result.kind] ?? KIND.insufficient_evidence;
+  // "Find papers" results carry a papers list and no model answer: render the list only.
+  if (result.kind === "papers") {
+    const papers = result.papers ?? [];
+    return (
+      <article aria-label={k.title} className="flex w-full flex-col gap-3 rounded-2xl border border-[#EDEDF0] bg-white p-4">
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold tracking-[-0.02em] text-[#101D37]">{k.title} ({papers.length})</h2>
+          <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${k.tone}`}>{k.badge}</span>
+        </header>
+        <ol className="flex flex-col gap-2">
+          {papers.map((p, i) => (
+            <li key={i} className="rounded-xl border border-[#EDEDF0] bg-[#FAFAFA] p-2.5">
+              <p className="text-xs leading-[1.5] text-[#101D37]">
+                {p.url
+                  ? <a href={p.url} target="_blank" rel="noreferrer" className="font-medium underline-offset-2 hover:underline">{p.title}</a>
+                  : <span className="font-medium">{p.title}</span>}
+              </p>
+              <p className="text-[11px] leading-[1.5] text-body">
+                {[...(p.authors ?? []), p.venue, p.year ? String(p.year) : null].filter(Boolean).join(" · ")}
+                {p.doi ? ` · doi:${p.doi}` : ""}
+              </p>
+            </li>
+          ))}
+        </ol>
+      </article>
+    );
+  }
   const { refs, sources } = citeSources(result.chunks ?? {});
   // Closest passages when no claim could be verified: numbered on their own, always labelled unverified by the UI.
   const relatedSources = (() => {

@@ -7,6 +7,7 @@ const TITLES = {
   consensus: "Verified answer",
   disagreement: "Models disagree",
   insufficient_evidence: "Insufficient source evidence",
+  papers: "Papers found",
 } as const;
 
 function Citations({ ids, quote, chunks, matchKind, seals }: {

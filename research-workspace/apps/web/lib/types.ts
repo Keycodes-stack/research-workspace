@@ -1,6 +1,6 @@
 export type Mode = "open_discovery" | "closed_repository";
 export type TaskStatus = "draft" | "approved" | "running" | "complete";
-export type AnswerKind = "consensus" | "disagreement" | "insufficient_evidence";
+export type AnswerKind = "consensus" | "disagreement" | "insufficient_evidence" | "papers";
 
 export interface Project {
   id: string; name: string; mode: Mode; created_at?: string; role?: string;
@@ -112,6 +112,10 @@ export interface AskResult {
   statement?: string | null;
   /** Points where the papers or conditions differ (lenient cross-check); each keeps both citations. */
   differences?: Conflict[] | null;
+  /** "Find papers" result: the papers list, no model answer. Only on kind "papers". */
+  papers?: { title: string; year: number | null; venue: string | null; authors: string[];
+             cited_by_count: number | null; doi: string | null; origin: string;
+             url: string | null; pdf_url: string | null; score: number | null }[];
 }
 export interface ModelBreakdown {
   verified: number; purged: number;
