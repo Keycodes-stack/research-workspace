@@ -449,6 +449,11 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
                 log.exception("could not load existing sources for task %s", task_id)
         else:
             source_ids = list(dict.fromkeys([*source_ids, *[r.source_id for r in results if r.chunks]]))
+            if not source_ids:
+                # Search found nothing relevant enough to store (relevance floor): answer
+                # from the papers the project already holds instead of reading nothing.
+                progress(task_id, "No new relevant papers found. Continuing with the papers already in this project...")
+                source_ids = await _existing_source_ids(pool, project_id, source_ids)
 
     # 2. Passages: the best passage of each source, in reading order, within the evidence token budget.
     # The query embed is one short encode; bound it generously so a wedged embedder fails the run
