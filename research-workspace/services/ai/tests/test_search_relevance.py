@@ -53,11 +53,19 @@ def test_below_threshold_dropped_and_order_is_by_similarity():
     assert kept[0].relevance > kept[1].relevance >= 0.50   # relevance now carries similarity
 
 
-def test_all_below_threshold_keeps_top_3_so_research_completes():
-    papers = [paper(f"p{i}", sim) for i, sim in enumerate([0.30, 0.48, 0.44, 0.20, 0.46])]
+def test_all_below_threshold_but_near_it_keeps_top_3_so_research_completes():
+    papers = [paper(f"p{i}", sim) for i, sim in enumerate([0.30, 0.54, 0.51, 0.20, 0.52])]
     kept, applied = asyncio.run(rerank_by_similarity(StubEmbedder(), "q", papers))
     assert applied
     assert [p.title for p in kept] == ["p1", "p4", "p2"]    # closest three, similarity order
+
+
+def test_all_far_below_threshold_keeps_none_junk_is_never_stored():
+    # Live 14 Dec: search returned only unrelated papers and the keep-3 fallback stored them.
+    papers = [paper(f"p{i}", sim) for i, sim in enumerate([0.30, 0.48, 0.44, 0.20, 0.46])]
+    kept, applied = asyncio.run(rerank_by_similarity(StubEmbedder(), "q", papers))
+    assert applied
+    assert kept == []
 
 
 def test_embedder_failure_falls_back_to_api_order_untouched():

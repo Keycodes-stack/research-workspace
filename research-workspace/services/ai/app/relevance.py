@@ -17,7 +17,8 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 SIMILARITY_THRESHOLD = 0.55   # measured junk <=0.48, relevant >=0.60; 0.50 let 3 junk titles through live (14 Dec)
-KEEP_AT_LEAST = 3             # all below threshold: keep the closest few, research still completes
+KEEP_AT_LEAST = 3             # all below threshold but near it: keep the closest few
+KEEP_FLOOR = 0.50             # below this the closest few are junk; keep none instead
 QUERY_TIMEOUT_S = 600   # first call after a restart also loads the model on a 2-core CPU
 DOCUMENTS_TIMEOUT_S = 600
 
@@ -58,7 +59,13 @@ async def rerank_by_similarity(embedder, query_text: str, papers: list) -> tuple
         log.exception("similarity rerank failed; keeping the APIs' relevance order")
         return papers, False
     order = sorted(range(len(usable)), key=lambda i: -sims[i])   # stable: ties keep API order
-    kept = [i for i in order if sims[i] >= SIMILARITY_THRESHOLD] or order[:KEEP_AT_LEAST]
+    kept = [i for i in order if sims[i] >= SIMILARITY_THRESHOLD]
+    if not kept and sims[order[0]] >= KEEP_FLOOR:
+        # Nothing clearly relevant, but the closest few are near the line: keep them so
+        # research still completes. Below the floor they are junk (live 14 Dec: the same
+        # 3 unrelated titles were stored by this fallback) — keep none; the run then
+        # answers from sources the project already has.
+        kept = order[:KEEP_AT_LEAST]
     for i in kept:
         usable[i].relevance = float(sims[i])
     return [usable[i] for i in kept], True
