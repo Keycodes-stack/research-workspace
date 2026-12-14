@@ -24,8 +24,10 @@ DOCUMENTS_TIMEOUT_S = 300
 
 def normalize_title(title: str | None) -> str:
     """One canonical form for title matching: case- and whitespace-insensitive, so the
-    same paper is never stored twice under title variants ('Waste  Heat' == 'waste heat')."""
-    return " ".join((title or "").split()).casefold()
+    same paper is never stored twice under title variants ('Waste  Heat' == 'waste heat').
+    A trailing ' / Author' segment (some APIs append it) is dropped for the same reason."""
+    text = " ".join((title or "").split()).casefold()
+    return text.split(" / ")[0].strip()
 
 
 async def rerank_by_similarity(embedder, query_text: str, papers: list) -> tuple[list, bool]:
