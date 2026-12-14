@@ -319,7 +319,7 @@ def association_problem(claim: str, quote: str, context: str,
     texts = [chunk_text] if isinstance(chunk_text, str) else chunk_text
     for t in texts:
         _merge_maps(src_map, number_attachments(t))
-    for (n, att), words in sorted(claim_map.items()):
+    for (n, att), words in sorted(claim_map.items(), key=lambda kv: (kv[0][0], str(kv[0][1]))):
         if att is None or att[0] != "unit":
             continue
         quoted = ev_map.get((n, att), set())
