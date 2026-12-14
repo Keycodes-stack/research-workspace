@@ -11,8 +11,24 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import numpy as np
+
+from app.deps import get_embedder
 from app.routes_discovery import router as discovery_router
 from tests.fakes import hdr
+
+
+class _KeepAllEmbedder:
+    """Every candidate maximally similar: this file tests the metadata round and the
+    usable filter; similarity filtering itself is covered in test_search_relevance."""
+
+    dim = 2
+
+    def embed_query(self, text):
+        return np.array([1.0, 0.0], dtype=np.float32)
+
+    def embed_documents(self, texts):
+        return np.tile(np.array([1.0, 0.0], dtype=np.float32), (len(texts), 1))
 
 OPENALEX = "https://api.openalex.org/works"
 EUROPEPMC = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
@@ -68,6 +84,7 @@ def client(monkeypatch):
     monkeypatch.setattr("app.retrieval.pipeline.make_client", fake_make_client)
     app = FastAPI()
     app.include_router(discovery_router)
+    app.dependency_overrides[get_embedder] = lambda: _KeepAllEmbedder()
     return TestClient(app, raise_server_exceptions=False), seen
 
 

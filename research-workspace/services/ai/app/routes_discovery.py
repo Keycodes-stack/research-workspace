@@ -3,7 +3,8 @@
 Fast path only: ``search_papers`` does one round of parallel metadata calls
 (OpenAlex + Europe PMC, Europe PMC capped at 12 s) and returns the papers the
 APIs already know — about 5-12 s. It deliberately does NOT resolve full text
-per paper and does NOT ingest or embed anything: ingest happens later, only
+per paper and does NOT ingest anything: candidates are only embedded locally
+to drop unrelated fields before listing. Ingest happens later, only
 for the papers the user attaches, via POST /projects/{id}/sources/ingest-selected.
 
 Why not ``discover`` (Mode A) here: that pipeline first searches 80 candidates
@@ -23,6 +24,8 @@ from pydantic import BaseModel, Field
 
 from .auth import require_user
 from .config import get_settings
+from .deps import get_embedder
+from .relevance import rerank_by_similarity
 from .retrieval.models import Paper
 from .retrieval.pipeline import search_papers
 
@@ -77,15 +80,21 @@ def _usable(papers: list[Paper], req: DiscoverRequest) -> tuple[list[Paper], lis
 
 
 @router.post("")
-async def discover_papers(req: DiscoverRequest):
+async def discover_papers(req: DiscoverRequest, embedder=Depends(get_embedder)):
     result = await search_papers(
         req.question,
         contact_email=get_settings().contact_email,
         limit=SEARCH_POOL,
     )
     papers, dropped = _usable(result.papers, req)
+    # Keyword relevance alone lists unrelated fields in the wizard; keep only papers whose
+    # title+abstract match the question (falls back to search order if embedding fails).
+    papers, reranked = await rerank_by_similarity(embedder, req.question, papers)
+    relevant = len(papers)
     papers = papers[: req.top_n]
     stats = {**result.stats, "returned": len(papers), "dropped": len(dropped)}
+    if reranked:
+        stats["relevant"] = relevant
     return {
         "papers": [asdict(p) for p in papers],
         "dropped": [{"title": p.title, "doi": p.doi, "reason": r} for p, r in dropped],

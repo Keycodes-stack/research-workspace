@@ -40,6 +40,7 @@ from .orchestration.schema import extract_json, ParseError
 from .orchestration.schema import ContextChunk
 from .orchestration.prompts import fit_to_budget
 from .verification.verifier import VerifyConfig
+from .relevance import normalize_title, rerank_by_similarity
 from .retrieval.pipeline import REQUEST_WORDS, _WORD, search_papers, search_query
 import re
 
@@ -1408,11 +1409,12 @@ ONLINE_SEARCH_LIMIT = 50           # results requested, so 10 remain after skipp
 
 
 def top_by_api_relevance(papers: list, known_dois: set, known_titles: set, n: int = ONLINE_TOP_N) -> list:
-    """The first n usable papers in the APIs' relevance order (no re-ranking): not already in the project, and with
-    a PDF or an abstract to read."""
+    """The first n usable papers in relevance order (embedding similarity after rerank_by_similarity, else the
+    APIs' own order): not already in the project, and with a PDF or an abstract to read. known_titles must
+    already be normalize_title()d."""
     out = []
     for p in sorted(papers, key=lambda p: -p.relevance):      # stable: ties keep the APIs' order
-        title = (p.title or "").strip().lower()
+        title = normalize_title(p.title)
         if (p.doi and p.doi in known_dois) or (title and title in known_titles) or not (p.pdf_url or p.abstract):
             continue
         out.append(p)
@@ -1428,27 +1430,31 @@ async def search_and_store(pool, s3, embedder, tokenizer, cfg, project_id, threa
     t_search = time.monotonic()
     progress(thread_id, "Searching OpenAlex and Europe PMC...")
     known = await pool.fetch(
-        """SELECT s.id, s.doi, lower(s.title) AS title, s.fulltext::text AS fulltext,
+        """SELECT s.id, s.doi, s.title, s.fulltext::text AS fulltext,
                   (SELECT count(*) FROM chunks c WHERE c.source_id = s.id) AS n
            FROM sources s WHERE s.project_id=$1""", project_id)
     found = await search_papers(search_text, contact_email=cfg.contact_email, limit=ONLINE_SEARCH_LIMIT)
+    # Keyword relevance alone returns unrelated fields; keep only papers whose title+abstract
+    # actually match this search (falls back to the API order if embedding fails).
+    papers, reranked = await rerank_by_similarity(embedder, search_text, found.papers)
     reused = []
     if reuse_known:
         # "Online" sources: the APIs' top papers whatever the project has; papers already stored are reused as they are
         by_doi = {r["doi"]: r for r in known if r["doi"]}
-        by_title = {r["title"]: r for r in known if r["title"]}
+        by_title = {normalize_title(r["title"]): r for r in known if r["title"]}
         picked = []
-        for p in top_by_api_relevance(found.papers, set(), set()):
+        for p in top_by_api_relevance(papers, set(), set()):
             row = by_doi.get(p.doi) if p.doi else None
-            row = row or by_title.get((p.title or "").strip().lower())
+            row = row or by_title.get(normalize_title(p.title))
             if row and row["n"]:
                 reused.append(SourceResult(row["id"], p.doi, p.title, row["fulltext"], row["n"], "reused"))
             else:
                 picked.append(p)
     else:
-        picked = top_by_api_relevance(found.papers, {r["doi"] for r in known if r["doi"]},
-                                      {r["title"] for r in known if r["title"]})
-    progress(thread_id, f"Found {found.stats.get('found', len(found.papers))} papers. Downloading and reading "
+        picked = top_by_api_relevance(papers, {r["doi"] for r in known if r["doi"]},
+                                      {normalize_title(r["title"]) for r in known if r["title"]})
+    progress(thread_id, f"Found {found.stats.get('found', len(found.papers))} papers"
+                        f"{f', {len(papers)} relevant to this search' if reranked else ''}. Downloading and reading "
                         f"the top {len(picked)} new ones by relevance (full text when open access)...",
              counts={"papers_done": 0, "papers_total": len(picked)})
     titles = {p.doi: p.title for p in picked}
@@ -1469,7 +1475,7 @@ async def search_and_store(pool, s3, embedder, tokenizer, cfg, project_id, threa
             max_pdf_bytes=cfg.max_pdf_mb * 1024 * 1024,
             store_pdf=lambda key, data: s3.put_object(Bucket=cfg.s3_bucket, Key=key, Body=data))
     results = reused + results
-    stats = {**found.stats, "errors": found.errors, "order": "api_relevance", "picked": len(picked) + len(reused),
+    stats = {**found.stats, "errors": found.errors, "order": "embedding_similarity" if reranked else "api_relevance", "relevant": len(papers), "picked": len(picked) + len(reused),
              "reused": len(reused),
              "stored": sum(bool(r.chunks) for r in results),
              "full_text": sum(r.fulltext == "full_text" for r in results),

@@ -1,0 +1,62 @@
+"""Embedding-similarity rerank for paper search results.
+
+The literature APIs rank by keyword relevance against a short, generic query, so a
+work-package search can return papers from unrelated fields (measured live: a waste-heat
+project stored hypnosis, prostatitis and Russian-linguistics papers). Cosine similarity
+between the search text and each candidate's title+abstract separates them cleanly with
+the local BGE embedder: truly relevant papers measured 0.60-0.69, junk 0.44-0.48.
+
+Every failure here falls back to the unfiltered API order: relevance filtering must
+never be the reason a research run fails or returns nothing.
+"""
+import asyncio
+import logging
+
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+SIMILARITY_THRESHOLD = 0.50   # between measured junk (<=0.48) and relevant (>=0.60)
+KEEP_AT_LEAST = 3             # all below threshold: keep the closest few, research still completes
+QUERY_TIMEOUT_S = 120
+DOCUMENTS_TIMEOUT_S = 300
+
+
+def normalize_title(title: str | None) -> str:
+    """One canonical form for title matching: case- and whitespace-insensitive, so the
+    same paper is never stored twice under title variants ('Waste  Heat' == 'waste heat')."""
+    return " ".join((title or "").split()).casefold()
+
+
+async def rerank_by_similarity(embedder, query_text: str, papers: list) -> tuple[list, bool]:
+    """Filter+order usable papers by embedding similarity to the query.
+
+    Returns (papers, applied). On any embedder failure returns the original list
+    untouched with applied=False. Kept papers get p.relevance = similarity, so
+    existing relevance-ordered picking yields similarity order.
+    """
+    usable = [p for p in papers if p.pdf_url or p.abstract]
+    if not usable:
+        return papers, False
+    try:
+        q = await asyncio.wait_for(
+            asyncio.to_thread(embedder.embed_query, query_text), QUERY_TIMEOUT_S)
+        texts = [f"{p.title}. {(p.abstract or '')[:500]}" for p in usable]
+        vecs = await asyncio.wait_for(
+            asyncio.to_thread(embedder.embed_documents, texts), DOCUMENTS_TIMEOUT_S)
+        q = np.asarray(q, dtype=np.float64).ravel()
+        v = np.asarray(vecs, dtype=np.float64)
+        if v.ndim != 2 or v.shape[0] != len(usable) or v.shape[1] != q.shape[0]:
+            raise ValueError(f"unexpected embedding shape {v.shape} for {len(usable)} papers")
+        denom = np.linalg.norm(v, axis=1) * np.linalg.norm(q)
+        sims = np.divide(v @ q, denom, out=np.zeros(len(usable)), where=denom > 0)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("similarity rerank failed; keeping the APIs' relevance order")
+        return papers, False
+    order = sorted(range(len(usable)), key=lambda i: -sims[i])   # stable: ties keep API order
+    kept = [i for i in order if sims[i] >= SIMILARITY_THRESHOLD] or order[:KEEP_AT_LEAST]
+    for i in kept:
+        usable[i].relevance = float(sims[i])
+    return [usable[i] for i in kept], True

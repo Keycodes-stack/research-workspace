@@ -17,6 +17,7 @@ from .ingest.extraction import PdfError
 from .ingest.service import build_session_sources, ingest_pdf
 from .retrieval.http import make_client
 from .retrieval.models import DiscoveryQuery, Origin, Paper, normalize_doi
+from .relevance import rerank_by_similarity
 from .retrieval.pipeline import discover
 
 MIN_SOURCES_TO_SKIP = 10
@@ -177,16 +178,19 @@ async def discover_and_ingest(
         DiscoveryQuery(req.question, req.required_terms, req.exclude_terms, req.from_year),
         contact_email=s.contact_email, top_n=req.top_n, candidate_pool=req.candidate_pool,
     )
+    # Same relevance filter as the work-package search: keyword ranking alone stores
+    # unrelated papers. Falls back to the discovery order if embedding fails.
+    papers, reranked = await rerank_by_similarity(embedder, req.question, found.papers)
     async with make_client(s.contact_email) as client:
         results = await build_session_sources(
-            pool, project_id, found.papers, make_ingest_config(embedder, tokenizer),
+            pool, project_id, papers, make_ingest_config(embedder, tokenizer),
             client=client, max_pdf_bytes=s.max_pdf_mb * 1024 * 1024,
             store_pdf=lambda key, data: s3.put_object(Bucket=s.s3_bucket, Key=key, Body=data),
         )
     await audit(pool, project_id, user, "source.discover", "project", project_id, question=req.question[:200], found=len(results))
     return {
         "sources": [{**asdict(r), "source_id": str(r.source_id)} for r in results],
-        "discovery": found.stats,
+        "discovery": {**found.stats, "relevant": len(papers)} if reranked else found.stats,
         "dropped": [{"title": p.title, "doi": p.doi, "reason": r} for p, r in found.dropped],
         "errors": found.errors,
     }
