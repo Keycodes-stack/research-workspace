@@ -109,8 +109,11 @@ def build_question(project: dict, wp: dict) -> str:
 
 
 def search_text(project: dict, wp: dict) -> str:
-    """Short text for the paper search: the work package title first, then the project objective."""
-    text = " ".join(x for x in (wp.get("title"), project.get("business_objective") or project.get("name")) if x)
+    """Short text for the paper search: the project objective first, then the work package
+    title. Objective-first matters: generic WP titles ('Commercial case and payback
+    sensitivity') otherwise dilute the topic and unrelated papers pass the relevance
+    filter (live 14 Dec, DiVA demo)."""
+    text = " ".join(x for x in (project.get("business_objective") or project.get("name"), wp.get("title")) if x)
     return " ".join(text.split())[:300]
 
 
