@@ -1878,12 +1878,20 @@ def _paper_row(p) -> dict:
 
 
 @router.post("/threads/{thread_id}/papers")
-async def list_papers(thread_id: UUID, body: PapersIn, user: UUID = Depends(require_user), pool=Depends(get_pool)):
-    """'Find papers on X': return every relevant paper the literature APIs know (title, year, links).
-    No model call and nothing is indexed, so it is fast; papers are stored only when an answer cites them."""
+async def list_papers(thread_id: UUID, body: PapersIn, user: UUID = Depends(require_user), pool=Depends(get_pool),
+                      embedder=Depends(get_embedder)):
+    """'Find papers on X': return the papers the literature APIs know that are actually about X
+    (title, year, links), relevance-filtered like every other search path. No model call and
+    nothing is indexed; papers are stored only when an answer cites them."""
     th = await thread_for_user(pool, thread_id, user, "researcher")
     found = await search_papers(body.question, contact_email=get_settings().contact_email, limit=body.limit)
-    content = f"Found {len(found.papers)} papers for: {found.stats['query']}"
+    # Embedding hundreds of candidates would take minutes on this CPU; the APIs' top 100 by
+    # relevance are more than enough to filter down to the papers that are really about X.
+    candidates = sorted(found.papers, key=lambda p: -p.relevance)[:100]
+    papers, reranked = await rerank_by_similarity(embedder, body.question, candidates)
+    if reranked:
+        found.stats["relevant"] = len(papers)
+    content = f"Found {len(papers)} papers for: {found.stats['query']}"
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute("INSERT INTO messages (thread_id, role, content) VALUES ($1, 'user', $2)",
                            thread_id, body.question)
@@ -1891,12 +1899,12 @@ async def list_papers(thread_id: UUID, body: PapersIn, user: UUID = Depends(requ
             "INSERT INTO messages (thread_id, role, content) VALUES ($1, 'assistant', $2) RETURNING id",
             thread_id, content)
     payload = jsonable_encoder({"message_id": mid, "kind": "papers", "content": content,
-                                "papers": [_paper_row(p) for p in found.papers],
+                                "papers": [_paper_row(p) for p in papers],
                                 "stats": found.stats, "errors": found.errors})
     await pool.execute("UPDATE messages SET model_b_raw = jsonb_build_object('final', $2::jsonb) WHERE id=$1",
                        mid, json.dumps(payload))
     await audit(pool, th["project_id"], user, "papers.search", "message", mid,
-                question=body.question[:200], found=len(found.papers))
+                question=body.question[:200], found=len(papers))
     return payload
 
 
