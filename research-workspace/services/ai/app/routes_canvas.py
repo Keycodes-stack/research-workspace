@@ -522,6 +522,40 @@ def _apply_sfdt(body: str, proposal: ProposalIn, finding_item_id: UUID | None = 
     return None
 
 
+
+async def _match_followup_chunk(pool, task_id: UUID, proposed_text: str) -> str | None:
+    """The recommendation model is never told to emit a [cite: <chunk-id>] marker, so an approved
+    follow-up finding arrived as plain text with no evidence hyperlink (17 Dec, Petronas canvas).
+    Fallback: match the proposed text against this work package's follow-up answer claims by word
+    overlap and return the best claim's first chunk id, so the finding can still be filed/linked."""
+    def words(t: str) -> set[str]:
+        return {w.strip(".,;:()[]").lower() for w in t.split() if len(w) > 3}
+    want = words(proposed_text)
+    if len(want) < 5:
+        return None
+    rows = await pool.fetch(
+        """SELECT m.model_b_raw->'final'->'claims' AS claims
+           FROM messages m JOIN threads th ON th.id = m.thread_id
+           WHERE (th.task_id = $1 OR th.work_package_task_id = $1) AND m.role = 'assistant'
+             AND m.model_b_raw->'final'->>'kind' = 'consensus'
+           ORDER BY m.created_at DESC LIMIT 20""", task_id)
+    best, best_score = None, 0.0
+    for row in rows:
+        claims = row["claims"]
+        if isinstance(claims, str):
+            claims = json.loads(claims)
+        for claim in claims or []:
+            chunk_ids = claim.get("chunk_ids") or []
+            if not chunk_ids:
+                continue
+            have = words(claim.get("text") or "")
+            if not have:
+                continue
+            score = len(want & have) / min(len(want), len(have))
+            if score > best_score:
+                best, best_score = str(chunk_ids[0]), score
+    return best if best_score >= 0.5 else None
+
 @router.post("/tasks/{task_id}/canvas/apply")
 async def apply_proposal(task_id: UUID, body: ApplyIn, user: UUID = Depends(require_user),
                          pool=Depends(get_pool)):
@@ -560,7 +594,8 @@ async def apply_proposal(task_id: UUID, body: ApplyIn, user: UUID = Depends(requ
         # reads the project's sources; see evidence_filing).
         finding_item_id = None
         if proposal.apply_mode == "append_finding":
-            chunk_id = extract_cite_id(proposal.proposed_text)
+            chunk_id = extract_cite_id(proposal.proposed_text) or \
+                await _match_followup_chunk(pool, task_id, proposal.proposed_text)
             if chunk_id is not None:
                 try:
                     finding_item_id = await file_claim(pool, task_id, proposal.proposed_text, chunk_id)
