@@ -57,7 +57,6 @@ export default function FinalDocumentWorkspace({ id }: { id: string }) {
   const [versions, setVersions] = useState<DecisionVersion[]>([]);
   const [report, setReport] = useState<DecisionReport | null>(null);
   const [finalDocument, setFinalDocument] = useState<FinalDocumentData | string | null>(null);
-  const [note, setNote] = useState("");
   const [messages, setMessages] = useState<FinalDocumentMessage[]>([]);
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
@@ -67,6 +66,7 @@ export default function FinalDocumentWorkspace({ id }: { id: string }) {
     "What evidence would change this recommendation?",
   ]);
   const [error, setError] = useState("");
+  const [threadOpen, setThreadOpen] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const threadEnd = useRef<HTMLDivElement>(null);
 
@@ -74,7 +74,6 @@ export default function FinalDocumentWorkspace({ id }: { id: string }) {
     const d = rid ? await api.decisionVersion(id, rid) : await api.decision(id);
     setReport(d.report);
     setFinalDocument(d.final_document ?? d.report?.final_document ?? null);
-    setNote(d.limitations_note ?? "");
   }, [id]);
 
   useEffect(() => {
@@ -142,23 +141,20 @@ export default function FinalDocumentWorkspace({ id }: { id: string }) {
     {error && <p className={`${calmNote} mt-3`}>{error}</p>}
   </section>;
 
-  return <div className="grid w-full items-start gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
+  return <div className={`grid w-full items-start gap-5 ${threadOpen ? "lg:grid-cols-[minmax(0,1fr)_380px]" : ""}`}>
     {/* Left: the document itself, as a white Word-style page. */}
     <div className="flex min-w-0 flex-col gap-4">
       {versions.length > 1 && <section className="rounded-[14px] border border-[#EDEDF0] bg-white px-4 py-3 print:hidden">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+        <div className="flex flex-nowrap items-center gap-2 overflow-x-auto pb-0.5">
           <span className="text-xs font-semibold text-[#101D37]">Versions</span>
           {versions.map((v) => <button key={v.id} type="button" onClick={() => void openVersion(v.id)}
-            className={`rounded-md border px-2 py-1 text-xs font-medium ${
+            className={`shrink-0 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-medium ${
               v.id === report.id
                 ? "border-blue bg-[#EEF3FE] text-[#101D37]"
                 : "border-[#EDEDF0] bg-white text-[#475467]"}`}>
             {REC_LABEL[v.recommendation] ?? v.recommendation} · {v.status === "approved" ? "Approved" : "Draft"} · {when(v.created_at)}
           </button>)}
         </div>
-        <p className="mt-1.5 text-xs text-[#667085]">
-          New research creates a new draft. Approved versions stay here and can be reopened.
-        </p>
       </section>}
 
       <div className="flex flex-wrap items-center gap-3 print:hidden">
@@ -173,6 +169,10 @@ export default function FinalDocumentWorkspace({ id }: { id: string }) {
           {REC_LABEL[report.recommendation] ?? report.recommendation}
         </span>
         <span className="flex-1" />
+        {!threadOpen && <button type="button" onClick={() => setThreadOpen(true)}
+          className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2 text-sm font-semibold text-[#101D37]">
+          Ask
+        </button>}
         {report.status === "draft" && <button type="button" disabled={approving}
           onClick={() => void approve()}
           className="rounded-[10px] bg-blue px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">
@@ -195,16 +195,18 @@ export default function FinalDocumentWorkspace({ id }: { id: string }) {
             setReport((r) => (r && r.id === saved.id ? { ...r, ...saved } : r));
           }
         }} />
-      {note && <p className="text-xs leading-[1.5] text-[#667085]">{note}</p>}
     </div>
 
     {/* Right: the thread, beside the document. Below it on small screens. */}
-    <section className="flex max-h-[calc(100vh-140px)] flex-col rounded-[20px] border border-[#EDEDF0] bg-white p-5 lg:sticky lg:top-5 print:hidden">
-      <h2 className="text-base font-semibold text-[#101D37]">Ask about this document</h2>
-      <p className="mt-1 text-xs leading-[1.5] text-[#667085]">
-        Answers come from this document and its evidence, with citations. If the
-        evidence does not answer, it will say so.
-      </p>
+    {threadOpen && <section className="flex max-h-[calc(100vh-140px)] flex-col rounded-[20px] border border-[#EDEDF0] bg-white p-5 lg:sticky lg:top-5 print:hidden">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-base font-semibold text-[#101D37]">Ask about this document</h2>
+        <button type="button" aria-label="Close chat" title="Close chat"
+          onClick={() => setThreadOpen(false)}
+          className="flex size-8 shrink-0 items-center justify-center rounded-md text-lg leading-none text-[#475467] hover:bg-[#F2F4F7]">
+          ×
+        </button>
+      </div>
       <div className="mt-4 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
         {messages.length === 0 && <p className="text-sm text-[#667085]">
           No questions yet. Ask the first one below.
@@ -247,6 +249,6 @@ export default function FinalDocumentWorkspace({ id }: { id: string }) {
         </button>
       </div>
       {error && <p className={`${calmNote} mt-3`}>{error}</p>}
-    </section>
+    </section>}
   </div>;
 }
