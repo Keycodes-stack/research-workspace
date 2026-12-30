@@ -69,11 +69,21 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
   const [draftQuote, setDraftQuote] = useState<string | null>(null);
   const draftRef = useRef<string | null>(null);
   const [panel, setPanel] = useState(false);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [rebuild, setRebuild] = useState(0);
+  const rebuildSave = useRef(false);
   const [tracking, setTracking] = useState(false);
   const [props, setProps] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
 
-  const initialSfdt = report.edited_sfdt || markdownToSfdt(documentText);
+  /* An edited copy saved by the old conversion has table rows as "a | b"
+   * paragraphs and no real tables; offer rebuilding it from the document. */
+  const oldStyleCopy = !!report.edited_sfdt
+    && !report.edited_sfdt.includes("tableFormat")
+    && report.edited_sfdt.includes(" | ");
+  const initialSfdt = rebuild > 0 || !report.edited_sfdt
+    ? markdownToSfdt(documentText)
+    : report.edited_sfdt;
 
   const de = (): DocumentEditor | null => ref.current?.documentEditor ?? null;
   const boxes = (): CommentElementBox[] => de()?.documentHelper.comments ?? [];
@@ -139,6 +149,10 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
 
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
+  const fitWidth = () => {
+    try { de()?.fitPage("FitPageWidth"); } catch { /* editor not ready */ }
+  };
+
   const onCreated = () => {
     const c = ref.current;
     if (!c) return;
@@ -146,12 +160,33 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
     catch { c.documentEditor.open(INITIAL_SFDT); }
     c.documentEditor.documentName = "Final document";
     c.ribbon?.showTab("Developer", false);
+    fitWidth();
     lastSaved.current = c.documentEditor.serialize();
     readQuotes();
     sync();
     setActiveId(boxes().find((b) => !b.isResolved)?.commentId ?? null);
     ready.current = true;
+    if (rebuildSave.current) {
+      rebuildSave.current = false;
+      lastSaved.current = "";
+      scheduleSave();
+    }
   };
+
+  /* Keep the whole page inside the container: refit when it resizes
+   * (thread open/close, window resize) so text is never cut on the right. */
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host || typeof ResizeObserver === "undefined") return;
+    let first = true;
+    const ro = new ResizeObserver(() => {
+      if (first) { first = false; return; }
+      if (ready.current) fitWidth();
+    });
+    ro.observe(host);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const onChange = () => {
     if (!ready.current) return;
@@ -226,6 +261,13 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
       <div className="flex items-center justify-between gap-3 px-4 py-2.5">
         <p className="text-xs text-[#667085]">
           {report.status === "approved" ? "Approved · edits save as a new draft" : "Draft"}
+          {oldStyleCopy && rebuild === 0 && (
+            <button type="button"
+              onClick={() => { rebuildSave.current = true; ready.current = false; setRebuild(1); }}
+              className="ml-3 font-semibold text-blue underline underline-offset-2">
+              Rebuild tables
+            </button>
+          )}
         </p>
         <span className="shrink-0 text-[10px] text-[#667085]" aria-live="polite">
           {readOnly && "Read-only · "}{tracking && "Tracking changes · "}{statusText}
@@ -236,8 +278,9 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
         </span>
       </div>
       <div className="flex h-[calc(100dvh-170px)] min-h-[640px] border-t border-[#EDEDF0]">
-        <div className="doc-editor-host min-w-0 flex-1">
+        <div ref={hostRef} className="doc-editor-host min-w-0 flex-1">
           <DocumentEditorContainerComponent
+            key={rebuild}
             ref={ref}
             height="100%"
             documentEditorSettings={{ optimizeSfdt: false }}
