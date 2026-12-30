@@ -408,6 +408,10 @@ export const api = {
     call<{ messages: FinalDocumentMessage[]; suggestions: string[] }>(
       `/projects/${pid}/final-document/chat`,
       { method: "POST", body: JSON.stringify({ question, report_id: reportId ?? null }) }),
+  saveFinalDocumentEdit: (pid: string, rid: string, body: string, baseVersion: number) =>
+    call<{ report: DecisionReport; created_new_version: boolean }>(
+      `/projects/${pid}/decision/${rid}/document`,
+      { method: "PUT", body: JSON.stringify({ body, base_version: baseVersion }) }),
   decisionApprove: (pid: string, rid: string) =>
     call<{ report: DecisionReport; limitations_note: string; final_document?: DecisionReport["final_document"] }>(`/projects/${pid}/decision/${rid}/approve`, { method: "POST" }),
   /** Update part of a project's research settings (only the fields sent change). Used for the
