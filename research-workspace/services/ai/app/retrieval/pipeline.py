@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 import httpx
 
-from . import europepmc, openalex, unpaywall
+from . import crossref, europepmc, openalex, semanticscholar, unpaywall
 from .http import make_client
 from .models import DiscoveryQuery, DiscoveryResult, Paper
 from .ranking import authority_score, rank, recency_score
@@ -217,6 +217,8 @@ async def search_papers(
         calls = [openalex.search(client, terms, per_page=per_page, page=i + 1, mailto=contact_email,
                                  require_abstract=with_abstracts, max_wait=5.0) for i in range(pages)]
         calls.append(asyncio.wait_for(europepmc.search(client, terms, page_size=min(EUROPEPMC_PAGE, limit)), EUROPEPMC_BUDGET_S))
+        calls.append(asyncio.wait_for(semanticscholar.search(client, terms, limit=min(25, limit)), 12.0))
+        calls.append(asyncio.wait_for(crossref.search(client, terms, limit=min(25, limit)), 12.0))
         timed = await asyncio.gather(*(_timed(c) for c in calls))
     finally:
         if own_client:
@@ -225,21 +227,29 @@ async def search_papers(
     secs = [s for _, s in timed]
 
     openalex_hits: list[Paper] = []
-    for i, res in enumerate(results[:-1]):
+    for i, res in enumerate(results[:-3]):
         if isinstance(res, BaseException):
             errors.append(f"openalex:page{i + 1}:{res.__class__.__name__}")
         else:
             openalex_hits += res
-    epmc = results[-1]
-    if isinstance(epmc, BaseException):
-        errors.append(f"europe_pmc:search:{'timeout' if isinstance(epmc, TimeoutError) else epmc.__class__.__name__}")
-        epmc = []
+    extra: dict[str, list[Paper]] = {}
+    for name, res in zip(("europe_pmc", "semantic_scholar", "crossref"), results[-3:]):
+        if isinstance(res, BaseException):
+            errors.append(f"{name}:search:{'timeout' if isinstance(res, TimeoutError) else res.__class__.__name__}")
+            extra[name] = []
+        else:
+            extra[name] = res
+    epmc = extra["europe_pmc"]
 
-    papers = merge_papers(_with_relevance(openalex_hits), _with_relevance(epmc))
+    papers = merge_papers(_with_relevance(openalex_hits), _with_relevance(epmc),
+                          _with_relevance(extra["semantic_scholar"]), _with_relevance(extra["crossref"]))
     if with_abstracts:
         papers = [p for p in papers if p.abstract]
     now = time.gmtime().tm_year
+    from ..categories import classify_source
     for p in papers:
+        p.provider = p.provider or p.origin
+        p.category = classify_source(p.title, p.venue, p.source_url, p.abstract, p.provider)
         p.fulltext = "full_text" if p.pdf_url else "abstract_only"
         p.score_breakdown = {"relevance": p.relevance, "authority": authority_score(p.cited_by_count),
                              "recency": recency_score(p.year, now)}
@@ -247,10 +257,11 @@ async def search_papers(
     papers.sort(key=lambda p: (p.score, p.cited_by_count), reverse=True)
     papers = papers[:limit]
     stats = {"query": terms, "found": len(papers), "openalex": len(openalex_hits), "europe_pmc": len(epmc),
+             "semantic_scholar": len(extra["semantic_scholar"]), "crossref": len(extra["crossref"]),
              "with_pdf": sum(bool(p.pdf_url) for p in papers), "seconds": round(time.monotonic() - t0, 1),
-             "openalex_s": max(secs[:-1]), "europe_pmc_s": secs[-1],
-             "openalex_failed": len(results) - 1 - sum(not isinstance(r, BaseException) for r in results[:-1]),
-             "europe_pmc_failed": isinstance(results[-1], BaseException)}
+             "openalex_s": max(secs[:-3]), "europe_pmc_s": secs[-3],
+             "openalex_failed": len(results) - 3 - sum(not isinstance(r, BaseException) for r in results[:-3]),
+             "europe_pmc_failed": isinstance(results[-3], BaseException)}
     result = DiscoveryResult(papers=papers, dropped=[], stats=stats, errors=errors)
     # Every search word must appear in a paper, so a long question or a pasted paragraph can match almost nothing.
     # Then search again with its most specific words only (longest first, kept in their original order).
@@ -264,3 +275,32 @@ async def search_papers(
             result = relaxed
             papers = relaxed.papers
     return result
+
+
+async def search_papers_multi(queries: list[str], *, contact_email: str = "", limit: int = 50,
+                              per_query_limit: int = 50) -> DiscoveryResult:
+    """Run several targeted queries and merge: dedupe by DOI/title, keep the best relevance each
+    paper earned in any query. One query failing never fails the rest."""
+    queries = [q for q in dict.fromkeys(q.strip() for q in queries if q and q.strip())]
+    if not queries:
+        return DiscoveryResult(papers=[], dropped=[], stats={"queries": [], "found": 0}, errors=[])
+    if len(queries) == 1:
+        result = await search_papers(queries[0], contact_email=contact_email, limit=limit)
+        result.stats["queries"] = queries
+        return result
+    results = await asyncio.gather(
+        *(search_papers(q, contact_email=contact_email, limit=per_query_limit) for q in queries),
+        return_exceptions=True)
+    lists, errors = [], []
+    for q, res in zip(queries, results):
+        if isinstance(res, BaseException):
+            errors.append(f"query:{q[:60]}:{res.__class__.__name__}")
+        else:
+            lists.append(res.papers)
+            errors += res.errors
+    papers = merge_papers(*lists)
+    papers.sort(key=lambda p: (p.score, p.cited_by_count), reverse=True)
+    papers = papers[:limit]
+    stats = {"queries": queries, "found": len(papers),
+             "per_query": [len(x) for x in lists]}
+    return DiscoveryResult(papers=papers, dropped=[], stats=stats, errors=errors)

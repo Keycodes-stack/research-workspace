@@ -3,7 +3,7 @@ from typing import Literal
 
 FullText = Literal["full_text", "abstract_only"]
 # Matches the source_origin enum in db/migrations/001_init.sql
-Origin = Literal["openalex", "unpaywall", "europe_pmc"]
+Origin = Literal["openalex", "unpaywall", "europe_pmc", "semantic_scholar", "crossref"]
 
 
 def normalize_doi(doi: str | None) -> str | None:
@@ -35,6 +35,8 @@ class Paper:
     # 1.0 = the search API's top hit, falling towards 0 down its result list
     relevance: float = 0.0
     score_breakdown: dict = field(default_factory=dict)
+    provider: str = "openalex"   # which API returned the record
+    category: str = "academic"   # academic | standards | industry | manufacturer | commercial
 
 
 @dataclass
