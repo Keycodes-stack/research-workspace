@@ -23,20 +23,20 @@ import Icon, { huge, untitled, type AnyIcon } from "./Icon";
 import { setToken } from "@/lib/api";
 import { V2 } from "@/lib/v2/routes";
 
-type Item = { label: string; href: string; icon: AnyIcon; chevron?: boolean };
+type Item = { label: string; href: string | null; icon: AnyIcon; chevron?: boolean };
 
 const MAIN_MENU: Item[] = [
   { label: "Home", href: `${V2}/home`, icon: untitled(HomeLine) },
   { label: "Projects", href: `${V2}/projects`, icon: untitled(Folder), chevron: true },
-  { label: "Signals & Monitoring", href: "#", icon: untitled(Signal01) },
+  { label: "Signals & Monitoring", href: `${V2}/signals`, icon: untitled(Signal01) },
   { label: "Knowledge Library", href: `${V2}/knowledge`, icon: huge(Mortarboard02Icon) },
   { label: "Calendar", href: `${V2}/calendar`, icon: huge(Calendar03Icon) },
 ];
 
 const OTHER_MENU: Item[] = [
-  { label: "Notifications", href: "#", icon: huge(Notification01Icon) },
+  { label: "Notifications", href: null, icon: huge(Notification01Icon) },
   { label: "Organization & Access", href: "/organization", icon: huge(UserGroupIcon) },
-  { label: "Settings", href: "#", icon: untitled(Settings02) },
+  { label: "Settings", href: null, icon: untitled(Settings02) },
 ];
 
 /* Figma "MAIN MENU" label: Inter 10 / 150%, 500, uppercase, +10%, #CECECE */
@@ -60,17 +60,8 @@ function NavItem({
   collapsed: boolean;
   onNavigate?: () => void;
 }) {
-  return (
-    <Link
-      href={item.href}
-      onClick={onNavigate}
-      title={collapsed ? item.label : undefined}
-      className={`flex h-10 w-full items-center justify-between gap-5 rounded-[10px] px-3 py-2 transition-colors ${
-        active
-          ? "bg-blue text-white"
-          : "text-[#EDEDF0] hover:bg-white/[0.06]"
-      } ${collapsed ? "justify-center px-0" : ""}`}
-    >
+  const inner = (
+    <>
       <span className="flex items-center gap-2">
         <Icon icon={item.icon} size={20} className="shrink-0" />
         {!collapsed && (
@@ -86,6 +77,32 @@ function NavItem({
       {item.chevron && !collapsed && (
         <Icon icon={untitled(ChevronRight)} size={20} className="shrink-0" />
       )}
+      {!item.href && !collapsed && (
+        <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-medium text-[#CECECE]">
+          Soon
+        </span>
+      )}
+    </>
+  );
+  const cls = `flex h-10 w-full items-center justify-between gap-5 rounded-[10px] px-3 py-2 transition-colors ${
+    active ? "bg-blue text-white" : "text-[#EDEDF0] hover:bg-white/[0.06]"
+  } ${collapsed ? "justify-center px-0" : ""}`;
+  if (!item.href) {
+    return (
+      <span aria-disabled="true" title={collapsed ? `${item.label} (coming soon)` : undefined}
+        className={`${cls} cursor-default opacity-60 hover:bg-transparent`}>
+        {inner}
+      </span>
+    );
+  }
+  return (
+    <Link
+      href={item.href}
+      onClick={onNavigate}
+      title={collapsed ? item.label : undefined}
+      className={cls}
+    >
+      {inner}
     </Link>
   );
 }
@@ -100,8 +117,8 @@ export default function Sidebar({
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
-  const isActive = (href: string) =>
-    href !== "#" && (pathname === href || pathname.startsWith(href + "/"));
+  const isActive = (href: string | null) =>
+    href !== null && (pathname === href || pathname.startsWith(href + "/"));
 
   return (
     <aside
@@ -177,7 +194,7 @@ export default function Sidebar({
           <NavItem
             key={item.label}
             item={item}
-            active={false}
+            active={isActive(item.href)}
             collapsed={collapsed}
             onNavigate={onNavigate}
           />
