@@ -39,6 +39,18 @@ export type MonitoringDashboard = {
   signals_by_day: { day: string; count: number }[];
   source_categories: Record<string, number>;
 };
+export type GlobalSignal = EvidenceSignal & {
+  project_name: string; project_slug: string | null;
+};
+export type MonitoringOverview = {
+  projects: {
+    id: string; name: string; slug: string | null; unread: number; total: number;
+    enabled: boolean | null; interval_hours: number | null;
+    last_checked_at: string | null; next_check_at: string | null;
+  }[];
+  signals: GlobalSignal[];
+  counts: { unread: number; total: number; projects: number };
+};
 export type DecisionReport = {
   id: string; recommendation: "go" | "conditional_go" | "no_go"; summary: string;
   risks: { risk: string; detail: string; severity: string }[];
@@ -299,6 +311,7 @@ export type EvidenceItem = {
   relevance_note?: string | null;
   impact?: string | null;
   confidence?: string | null;
+  source_category?: string | null;
 };
 
 export type EvidenceMeasurement = {

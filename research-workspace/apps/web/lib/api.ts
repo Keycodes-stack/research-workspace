@@ -1,5 +1,5 @@
 import type {
-  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, ResearchSettings, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, DiscoveredPaper, DiscoverStandaloneResult, IngestSelectedResult, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole, CanvasData, CanvasProposal, CanvasRecommendations, CanvasTrigger, MonitoringDashboard, DecisionReport,
+  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, ResearchSettings, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, DiscoveredPaper, DiscoverStandaloneResult, IngestSelectedResult, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole, CanvasData, CanvasProposal, CanvasRecommendations, CanvasTrigger, MonitoringDashboard, MonitoringOverview, DecisionReport,
 } from "./types";
 import type { IntakeResponse, ProjectDraft, ProjectInsights } from "./projectIntake";
 
@@ -364,6 +364,7 @@ export const api = {
   },
   taskEvidence: (tid: string) => call<{ run: EvidenceRun | null; items: EvidenceItem[] }>(`/tasks/${tid}/evidence`),
   monitoring: (pid: string) => call<MonitoringDashboard>(`/projects/${pid}/monitoring`),
+  monitoringOverview: () => call<MonitoringOverview>(`/monitoring/overview`),
   monitoringCheck: (pid: string) =>
     call<{ checked: boolean; new_signals: number; relevant?: number; queries?: string[] }>(
       `/projects/${pid}/monitoring/check`, { method: "POST" }),
