@@ -10,7 +10,6 @@ import { FinalDocumentView } from "@/components/v2/projects/FinalDocument";
 const REC_LABEL: Record<string, string> = {
   go: "Go", conditional_go: "Conditional Go", no_go: "No-Go",
 };
-const chip = "rounded-md bg-[#F2F4F7] px-2 py-1 text-xs font-medium text-[#475467]";
 const calmNote = "rounded-[10px] border border-[#EDEDF0] bg-[#FAFAFA] px-3 py-2 text-sm text-[#344054]";
 const card = "w-full rounded-[20px] border border-[#EDEDF0] bg-white p-5";
 
@@ -112,53 +111,59 @@ export default function FinalDocumentWorkspace({ id }: { id: string }) {
     {error && <p className={`${calmNote} mt-3`}>{error}</p>}
   </section>;
 
-  return <div className="flex w-full flex-col gap-5">
-    {versions.length > 1 && <section className={card}>
-      <h2 className="text-lg font-semibold text-[#101D37]">Document versions</h2>
-      <p className="mt-1 text-sm text-[#667085]">
-        New research creates a new draft. Approved versions stay here and can be reopened.
-      </p>
-      <ul className="mt-3 flex flex-col">
-        {versions.map((v) => <li key={v.id}>
-          <button type="button" onClick={() => void openVersion(v.id)}
-            className={`flex w-full flex-wrap items-center gap-2 border-b border-[#EDEDF0] px-1 py-2.5 text-left text-sm last:border-0 ${
-              v.id === report.id ? "font-semibold text-[#101D37]" : "text-[#344054]"}`}>
-            <span>{REC_LABEL[v.recommendation] ?? v.recommendation}</span>
-            <span className={chip}>{v.status === "approved" ? "Approved" : "Draft"}</span>
-            <span className="text-[#667085]">{when(v.created_at)}</span>
-            <span className="text-[#667085]">{v.findings} findings</span>
-            {v.id === report.id && <span className={chip}>Open</span>}
-          </button>
-        </li>)}
-      </ul>
-    </section>}
+  return <div className="grid w-full items-start gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
+    {/* Left: the document itself, as a white Word-style page. */}
+    <div className="flex min-w-0 flex-col gap-4">
+      {versions.length > 1 && <section className="rounded-[14px] border border-[#EDEDF0] bg-white px-4 py-3 print:hidden">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+          <span className="text-xs font-semibold text-[#101D37]">Versions</span>
+          {versions.map((v) => <button key={v.id} type="button" onClick={() => void openVersion(v.id)}
+            className={`rounded-md border px-2 py-1 text-xs font-medium ${
+              v.id === report.id
+                ? "border-blue bg-[#EEF3FE] text-[#101D37]"
+                : "border-[#EDEDF0] bg-white text-[#475467]"}`}>
+            {REC_LABEL[v.recommendation] ?? v.recommendation} · {v.status === "approved" ? "Approved" : "Draft"} · {when(v.created_at)}
+          </button>)}
+        </div>
+        <p className="mt-1.5 text-xs text-[#667085]">
+          New research creates a new draft. Approved versions stay here and can be reopened.
+        </p>
+      </section>}
 
-    <section className={card}>
-      <h2 className="text-lg font-semibold text-[#101D37]">Final judge document</h2>
-      <p className="mt-1 text-sm text-[#667085]">
-        {when(report.created_at)} · {report.status === "approved"
-          ? "Approved" : "Draft — needs human approval"}
-      </p>
-      <div className="mt-4">
-        <FinalDocumentView projectId={id} report={report} finalDocument={finalDocument}
-          limitationsNote={note} onApprove={() => void approve()} approving={approving} />
+      <div className="flex flex-wrap items-center gap-3 print:hidden">
+        <p className="text-sm text-[#667085]">
+          {when(report.created_at)} · {report.status === "approved"
+            ? "Approved" : "Draft — needs human approval"}
+        </p>
+        <span className="flex-1" />
+        <button type="button" onClick={() => window.print()}
+          className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2 text-sm font-semibold text-[#101D37]">
+          Print / save PDF
+        </button>
       </div>
-    </section>
 
-    <section className={card}>
-      <h2 className="text-lg font-semibold text-[#101D37]">Ask about this document</h2>
-      <p className="mt-1 text-sm text-[#667085]">
+      {/* A4 sheet, like the workspace document: white page, page width, shadow. */}
+      <article className="mx-auto min-h-[842px] w-full max-w-[820px] border border-[#EDEDF0] bg-white px-6 py-8 shadow-[0_2px_10px_rgba(16,29,55,0.08),0_18px_44px_rgba(16,29,55,0.10)] sm:px-12 sm:py-12 print:max-w-none print:border-0 print:p-0 print:shadow-none">
+        <FinalDocumentView paper projectId={id} report={report} finalDocument={finalDocument}
+          limitationsNote={note} onApprove={() => void approve()} approving={approving} />
+      </article>
+    </div>
+
+    {/* Right: the thread, beside the document. Below it on small screens. */}
+    <section className="flex max-h-[calc(100vh-140px)] flex-col rounded-[20px] border border-[#EDEDF0] bg-white p-5 lg:sticky lg:top-5 print:hidden">
+      <h2 className="text-base font-semibold text-[#101D37]">Ask about this document</h2>
+      <p className="mt-1 text-xs leading-[1.5] text-[#667085]">
         Answers come from this document and its evidence, with citations. If the
         evidence does not answer, it will say so.
       </p>
-      <div className="mt-4 flex flex-col gap-3">
+      <div className="mt-4 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
         {messages.length === 0 && <p className="text-sm text-[#667085]">
           No questions yet. Ask the first one below.
         </p>}
         {messages.map((m) => <div key={m.id}
           className={m.role === "user"
-            ? "self-end rounded-[14px] bg-[#EEF3FE] px-4 py-3 text-sm text-[#101D37] max-w-[85%]"
-            : "self-start rounded-[14px] border border-[#EDEDF0] bg-[#FAFAFA] px-4 py-3 text-sm leading-[1.6] text-[#344054] max-w-[92%]"}>
+            ? "self-end rounded-[14px] bg-[#EEF3FE] px-3.5 py-2.5 text-sm text-[#101D37] max-w-[92%]"
+            : "self-start rounded-[14px] border border-[#EDEDF0] bg-[#FAFAFA] px-3.5 py-2.5 text-sm leading-[1.6] text-[#344054] max-w-[96%]"}>
           <p className="whitespace-pre-line">{m.content}</p>
           {m.citations?.length > 0 && <ul className="mt-2 flex flex-col gap-1 border-t border-[#EDEDF0] pt-2">
             {m.citations.map((c) => <li key={c.seq} className="text-xs text-[#667085]">
@@ -176,7 +181,7 @@ export default function FinalDocumentWorkspace({ id }: { id: string }) {
         <span className="text-xs text-[#667085]">Next, you could ask:</span>
         {chips.map((c) => <button key={c} type="button" disabled={asking}
           onClick={() => void ask(c)}
-          className="rounded-md border border-[#EDEDF0] bg-white px-2.5 py-1.5 text-xs font-medium text-[#344054] disabled:opacity-60">
+          className="rounded-md border border-[#EDEDF0] bg-white px-2.5 py-1.5 text-left text-xs font-medium text-[#344054] disabled:opacity-60">
           {c}
         </button>)}
       </div>}
