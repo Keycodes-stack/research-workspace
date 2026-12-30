@@ -52,7 +52,7 @@ const loginTTL = 30 * 24 * time.Hour
 
 // Only these prefixes are forwarded. The AI service's /health, /docs and
 // /openapi.json are intentionally not reachable through the gateway.
-var allowedPrefixes = []string{"/projects", "/tasks", "/threads", "/discover", "/signals", "/concepts", "/comments", "/people", "/attachments"}
+var allowedPrefixes = []string{"/projects", "/tasks", "/threads", "/discover", "/signals", "/monitoring", "/concepts", "/comments", "/people", "/attachments"}
 
 type ctxKey struct{}
 

@@ -163,7 +163,7 @@ func TestOnlyAllowlistedPathsAreRoutable(t *testing.T) {
 			t.Errorf("%s: got %d, want 404", p, w.Code)
 		}
 	}
-	for _, p := range []string{"/projects", "/projects/abc/search", "/tasks/abc/approve", "/threads/abc/ask", "/discover"} {
+	for _, p := range []string{"/projects", "/projects/abc/search", "/tasks/abc/approve", "/threads/abc/ask", "/discover", "/monitoring/overview"} {
 		if w := do(e.h, "GET", p, bearer(userA), nil); w.Code != http.StatusCreated {
 			t.Errorf("%s: got %d, want proxied", p, w.Code)
 		}
