@@ -118,6 +118,19 @@ export type ModelComparisonRow = {
   model_b: string;
   evidence_status: string;
 };
+/** One final document version in the versions list. */
+export type DecisionVersion = {
+  id: string; recommendation: "go" | "conditional_go" | "no_go";
+  status: "draft" | "approved"; approved_at: string | null; created_at: string;
+  has_document: boolean; findings: number;
+};
+/** One message in the final document chat thread. */
+export type FinalDocumentMessage = {
+  id: string; report_id: string | null; role: "user" | "assistant"; content: string;
+  citations: { seq: number; label: string; claim: string; source_title: string | null;
+    doi: string | null; source_url: string | null }[];
+  model: string | null; created_at: string;
+};
 export type DecisionReport = {
   id: string; recommendation: "go" | "conditional_go" | "no_go"; summary: string;
   risks: { risk: string; detail: string; severity: string }[];
