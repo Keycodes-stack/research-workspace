@@ -94,8 +94,8 @@ def test_search_makes_one_metadata_round_only(client):
                  headers=hdr())
     assert r.status_code == 200, r.text
     body = r.json()
-    # One OpenAlex call + one Europe PMC call: no per-paper Unpaywall / DOI lookups, no ingest.
-    assert len(seen) == 2, seen
+    # One call per provider: no per-paper Unpaywall / DOI lookups, no ingest.
+    assert len(seen) == 4, seen  # OpenAlex + Europe PMC + Semantic Scholar + Crossref, one round
     assert sum(u.startswith(OPENALEX) for u in seen) == 1
     assert sum(u.startswith(EUROPEPMC) for u in seen) == 1
     assert not any("unpaywall" in u or "DOI:" in u for u in seen)
@@ -117,7 +117,7 @@ def test_search_respects_top_n_and_term_filters(client):
                                     "top_n": 1, "required_terms": ["ageing"]}, headers=hdr())
     assert r.status_code == 200, r.text
     assert [p["title"] for p in r.json()["papers"]] == ["Electric vehicle battery ageing"]
-    assert len(seen) == 2, seen  # still a single round, even when filtering
+    assert len(seen) == 4, seen  # still a single round, even when filtering
     r = api.post("/discover", json={"question": "solid state batteries electric vehicles",
                                     "top_n": 8, "exclude_terms": ["safety"]}, headers=hdr())
     assert r.status_code == 200, r.text

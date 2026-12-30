@@ -326,7 +326,7 @@ def test_long_rate_limit_fails_fast_instead_of_waiting():
     import time
     t = time.time()
     res = run(go())
-    assert time.time() - t < 3 and len(calls) == 2          # one OpenAlex call + one Europe PMC call, no retries
+    assert time.time() - t < 3 and len(calls) == 4          # one call per provider, no retries
     assert any(e.startswith("openalex") for e in res.errors)
 
 
