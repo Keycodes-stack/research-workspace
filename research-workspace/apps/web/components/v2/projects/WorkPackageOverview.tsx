@@ -227,13 +227,6 @@ export default function WorkPackageOverview({ projectId, taskId }: { projectId: 
             </div>
           </div>
 
-          <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Stat value={displayProgress} label="Progress" />
-            <Stat value={research ? String(research.papers ?? 0) : "—"} label="Papers selected" />
-            <Stat value={research ? String(research.uploads ?? 0) : "—"} label="Uploads" />
-            <Stat value={String(packageGates.length)} label="Decision Gates" />
-          </section>
-
           <section className="rounded-[20px] border border-[#EDEDF0] bg-white p-5">
             <h2 className="text-lg font-semibold text-[#101D37]">Details</h2>
             {fields.length === 0 ? <p className="mt-4 text-sm text-[#667085]">No details were entered for this work package.</p> : <dl className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -242,8 +235,7 @@ export default function WorkPackageOverview({ projectId, taskId }: { projectId: 
           </section>
 
           {wp.code && <section className="rounded-[20px] border border-[#EDEDF0] bg-white p-5">
-            <h2 className="text-lg font-semibold text-[#101D37]">Stage and progress</h2>
-            <form className="mt-4 flex flex-wrap items-end gap-3" onSubmit={saveStage}>
+            <form className="flex flex-wrap items-end gap-3" onSubmit={saveStage}>
               <label className="flex flex-col gap-1 text-xs font-medium text-[#667085]">Stage
                 <select value={stageDraft} onChange={(e) => setStageDraft(e.target.value)} className="rounded-[10px] border border-[#EDEDF0] px-3 py-2 text-sm text-[#101D37]">
                   {STAGES.map((s) => <option key={s} value={s}>{s}</option>)}
@@ -276,7 +268,9 @@ export default function WorkPackageOverview({ projectId, taskId }: { projectId: 
               </div>
             </div>
             <p className="mt-3 text-sm text-[#344054]">
-              {research?.status ? `Status: ${research.status}` : "Research has not been run for this work package."}
+              {research?.status
+                ? `${research.papers ?? 0} papers selected · ${research.uploads ?? 0} uploads · ${displayProgress} progress`
+                : "Research has not been run for this work package."}
             </p>
             {researchError && <p role="alert" className="mt-3 text-sm text-[#B42318]">{researchError}</p>}
             <Link href={`${V2}/projects/${projectId}/evidence?work_package=${taskId}`} className="mt-3 inline-block text-sm font-medium text-blue">Open evidence</Link>
