@@ -14,6 +14,8 @@ const ORIGIN_LABEL: Record<string, string> = {
   openalex: "OpenAlex",
   europe_pmc: "Europe PMC",
   unpaywall: "Unpaywall",
+  semantic_scholar: "Semantic Scholar",
+  crossref: "Crossref",
 };
 
 const RUN_CHIP: Record<string, { label: string; cls: string }> = {
@@ -196,6 +198,9 @@ export default function EvidenceLibrary({ id }: { id: string }) {
                       {r.code ? `${r.code} · ` : ""}{r.work_package_title ?? "Work package"}
                     </p>
                     {r.statement && <p className="mt-0.5 line-clamp-2 text-xs text-body">{r.statement}</p>}
+                    {!!r.queries?.length && (
+                      <p className="mt-0.5 text-xs text-body">Search queries: {r.queries.join(" | ")}</p>
+                    )}
                     {r.status === "failed" && r.error && <p className="mt-0.5 text-xs text-[#B42318]">{r.error}</p>}
                   </div>
                   <Chip cls={chip.cls}>{chip.label}</Chip>
@@ -307,10 +312,12 @@ export default function EvidenceLibrary({ id }: { id: string }) {
                     </span>
                   ))}
                   {it.origin && <span className="rounded-full bg-[#F2F4F7] px-2 py-0.5 text-xs text-[#344054]">{ORIGIN_LABEL[it.origin] ?? it.origin}</span>}
+                  {it.technology && <span className="rounded-full bg-[#F2F4F7] px-2 py-0.5 text-xs text-[#344054]">{it.technology}</span>}
+                  {it.confidence && <span className="rounded-full bg-[#F2F4F7] px-2 py-0.5 text-xs text-[#344054]">confidence: {it.confidence}</span>}
                 </div>
                 <p className="mt-2 text-xs text-body">
                   {it.source_url
-                    ? <a href={it.source_url} target="_blank" rel="noreferrer" className="text-blue underline">{it.doi ? `doi:${it.doi}` : "Source link"}</a>
+                    ? <a href={it.source_url} target="_blank" rel="noreferrer" className="text-blue no-underline">{it.doi ? `doi:${it.doi}` : "Source link"}</a>
                     : "No link"}
                   {" · "}{it.pub_year ? `Published ${it.pub_year}` : "Publication year unknown"}
                   {" · "}{it.created_at ? `Added ${new Date(it.created_at).toLocaleDateString()}` : ""}
@@ -347,6 +354,18 @@ export default function EvidenceLibrary({ id }: { id: string }) {
                 </span>
               ))}
             </div>
+            {([
+              ["Technology", open.technology],
+              ["Operating conditions", open.operating_conditions],
+              ["Limitations / contradictions", open.limitations],
+              ["Relevance", open.relevance_note],
+              ["Impact", open.impact],
+              ["Confidence", open.confidence],
+            ] as [string, string | null | undefined][]).filter(([, v]) => v).map(([label, v]) => (
+              <p key={label} className="mt-3 text-sm text-[#344054]">
+                <span className="font-semibold">{label}:</span> {v}
+              </p>
+            ))}
             <h3 className="mt-5 text-sm font-semibold text-[#101D37]">Passages it cites</h3>
             {detail ? (
               detail.passages.length ? (
