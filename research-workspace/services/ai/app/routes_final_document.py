@@ -24,6 +24,7 @@ from .monitoring import LIMITATIONS_NOTE
 from .research_settings import load_project_llms
 from .routes_monitoring import _final_document_out, _out
 from .suggestions import deterministic_suggestions
+from .word_export import validate_sfdt
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["final-document"])
@@ -225,3 +226,48 @@ async def final_document_chat(body: ChatIn, project=Depends(project_for_user),
             "answer": answer, "citations": citations, "model": model,
             "suggestions": deterministic_suggestions(
                 question, claims=[c["claim"] for c in citations], answer=answer)}
+
+
+class FinalDocEditIn(BaseModel):
+    body: str = Field(max_length=2_000_000)
+    base_version: int = Field(ge=0)
+
+
+@router.put("/projects/{project_id}/decision/{report_id}/document")
+async def save_final_document_edit(report_id: UUID, body: FinalDocEditIn,
+                                   project=Depends(project_for_user),
+                                   user: UUID = Depends(require_user), pool=Depends(get_pool)):
+    """Save a Word-editor edit of the final document (SFDT, same format and
+    validation as the work package document). A draft is updated in place with
+    a version check; editing an APPROVED document never overwrites it — the
+    edit lands as a new draft version (edited_from points back), so the
+    approved original stays in the versions list exactly as approved."""
+    check_role(await role_in(pool, project["id"], user), "researcher")
+    try:
+        validate_sfdt(body.body)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(422, f"Document not saved: {exc}")
+    row = await _report(pool, project["id"], report_id)
+    if row["status"] == "approved":
+        new = await pool.fetchrow(
+            """INSERT INTO decision_reports
+                   (project_id, recommendation, summary, risks, evidence_ids, status,
+                    final_document, final_document_model, edited_sfdt, edited_version,
+                    edited_at, edited_by, edited_from)
+               VALUES ($1,$2,$3,$4::jsonb,$5,'draft',$6,$7,$8,1,now(),$9,$10)
+               RETURNING *""",
+            row["project_id"], row["recommendation"], row["summary"],
+            row["risks"] if isinstance(row["risks"], str) else json.dumps(row["risks"]),
+            row["evidence_ids"], row["final_document"], row["final_document_model"],
+            body.body, user, row["id"])
+        return {"report": _out(new), "created_new_version": True}
+    updated = await pool.fetchrow(
+        """UPDATE decision_reports
+           SET edited_sfdt=$3, edited_version=edited_version+1, edited_at=now(),
+               edited_by=$4, updated_at=now()
+           WHERE id=$1 AND project_id=$2 AND edited_version=$5
+           RETURNING *""",
+        report_id, project["id"], body.body, user, body.base_version)
+    if updated is None:
+        raise HTTPException(409, "This document was changed by someone else. Reload it before saving.")
+    return {"report": _out(updated), "created_new_version": False}
