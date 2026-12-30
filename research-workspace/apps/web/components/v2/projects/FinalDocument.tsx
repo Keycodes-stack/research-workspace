@@ -156,6 +156,13 @@ export function FinalDocumentView({ projectId, report, finalDocument, limitation
     ? riskRows.map((r) => (typeof r === "string" ? { risk: r, detail: "", severity: "" } : r))
     : report.risks;
   const evidenceLinks = Array.isArray(doc?.evidence_links) ? doc.evidence_links : [];
+  // The stored document already carries the panel-of-models table (with its Action
+  // column) inside its Decision/Monitoring section; rendering doc.model_comparison
+  // again above it showed the same rows twice. Only fall back to the rows table when
+  // the document itself has no panel section (older documents).
+  const docHasPanel = [docText, doc?.decision, doc?.monitoring,
+    ...(doc?.sections ?? []).map((s) => s.body || s.text)]
+    .some((t) => typeof t === "string" && /panel of models/i.test(t));
 
   return <div>
     <div className="flex flex-wrap items-center gap-2">
@@ -171,7 +178,7 @@ export function FinalDocumentView({ projectId, report, finalDocument, limitation
       </button>}
     </div>
 
-    {doc?.model_comparison && doc.model_comparison.length > 0 && (
+    {!docHasPanel && doc?.model_comparison && doc.model_comparison.length > 0 && (
       <ModelComparisonTable rows={doc.model_comparison} />
     )}
     {docText && <div className="mt-4"><MarkdownDocument text={docText} /></div>}
