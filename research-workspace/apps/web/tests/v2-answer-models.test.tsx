@@ -58,8 +58,9 @@ describe("models side by side", () => {
     const b = within(panel).getByRole("article", { name: "Model B: Speed auditor" });
     expect(within(a).getByText(/1 of 1 claim verified/)).toBeInTheDocument();
     expect(within(b).getByText(/0 of 1 claim verified/)).toBeInTheDocument();
-    expect(within(b).getByText("Removed: did not pass the quote check")).toBeInTheDocument();
-    expect(within(a).getByText("Verified against the source")).toBeInTheDocument();
+    // Counts only: the claims themselves are the Answer list, shown once, not repeated per model.
+    expect(within(panel).queryByText("Stable at 4 C")).toBeNull();
+    expect(within(panel).queryByText("Tolerates 25 C")).toBeNull();
   });
 
   it("shows a model's insufficient verdict and its reason in its own column", () => {
@@ -72,12 +73,11 @@ describe("models side by side", () => {
     expect(screen.getByText(/Found insufficient evidence in the sources: Only the abstract is available/)).toBeInTheDocument();
   });
 
-  it("gives the same citation number to a paper everywhere it appears", () => {
+  it("shows each claim once, in the Answer list, with its citation number", () => {
     render(<AnswerCard result={withModels} />);
     const panel = screen.getByRole("region", { name: "Model A and Model B" });
-    const a = within(panel).getByRole("article", { name: "Model A: Lead research scientist" });
-    // Smith 2024 is cited first by the first finding, so it is [1] in the model column too
-    expect(within(a).getByText("[1]")).toBeInTheDocument();
+    expect(within(panel).queryByText(/Stable at 4 C/)).toBeNull();
+    expect(screen.getAllByText("[1]").length).toBeGreaterThan(0);
   });
 });
 
