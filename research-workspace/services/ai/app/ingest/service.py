@@ -100,8 +100,8 @@ class SourceResult:
 
 INSERT_SOURCE = """
 INSERT INTO sources (project_id, origin, doi, title, authors, venue, year,
-                     cited_by_count, abstract, source_url, pdf_url, fulltext, in_library)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', $12)
+                     cited_by_count, abstract, source_url, pdf_url, fulltext, in_library, category, provider)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', $12, $13, $14)
 ON CONFLICT (project_id, doi) DO NOTHING
 RETURNING id
 """
@@ -137,6 +137,8 @@ async def build_session_sources(
         sid = await pool.fetchval(
                 INSERT_SOURCE, project_id, p.origin, p.doi, p.title, p.authors, p.venue,
                 p.year, p.cited_by_count, p.abstract, p.source_url, p.pdf_url, in_library,
+                getattr(p, "category", "academic") or "academic",
+                getattr(p, "provider", None) or p.origin,
             )
         state["sid"] = sid
         pdf_url, abstract = p.pdf_url, p.abstract
