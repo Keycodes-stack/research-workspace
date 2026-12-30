@@ -41,7 +41,8 @@ from .orchestration.schema import ContextChunk
 from .orchestration.prompts import fit_to_budget
 from .verification.verifier import VerifyConfig
 from .relevance import normalize_title, rerank_by_similarity
-from .retrieval.pipeline import REQUEST_WORDS, _WORD, search_papers, search_query
+from .retrieval.pipeline import REQUEST_WORDS, _WORD, search_papers, search_papers_multi, search_query
+from .queries import generate_queries
 import re
 
 log = logging.getLogger(__name__)
@@ -1219,7 +1220,8 @@ async def set_gate_status(gate_id: UUID, body: GateStatusIn, project=Depends(pro
 async def list_sources(project=Depends(project_for_user), pool=Depends(get_pool)):
     rows = await pool.fetch(
         """SELECT s.id, s.title, s.doi, s.filename, s.origin::text AS origin, s.fulltext::text AS fulltext,
-                  s.year, s.page_count, (SELECT count(*) FROM chunks c WHERE c.source_id=s.id) AS chunks
+                  s.year, s.page_count, s.category, s.provider, s.venue, s.source_url,
+                  (SELECT count(*) FROM chunks c WHERE c.source_id=s.id) AS chunks
            FROM sources s WHERE s.project_id=$1 AND s.in_library ORDER BY s.created_at""",
         project["id"],
     )
@@ -1424,16 +1426,18 @@ def top_by_api_relevance(papers: list, known_dois: set, known_titles: set, n: in
 
 
 async def search_and_store(pool, s3, embedder, tokenizer, cfg, project_id, thread_id, search_text: str,
-                           reuse_known: bool = False):
-    """Search OpenAlex and Europe PMC, then store the APIs' top papers that the project does not have yet, with
-    their full text (PDF when open access, else the abstract) and embeddings. Reports each step as live progress."""
+                           reuse_known: bool = False, llm=None, queries: list[str] | None = None):
+    """Search the paper APIs with several targeted queries, then store the top papers the project does
+    not have yet, with full text (PDF when open access, else the abstract) and embeddings. Reports each
+    step, including the queries used, as live progress."""
     t_search = time.monotonic()
-    progress(thread_id, "Searching OpenAlex and Europe PMC...")
+    queries = queries or await generate_queries(search_text, llm=llm)
+    progress(thread_id, "Searching with targeted queries: " + " | ".join(queries))
     known = await pool.fetch(
         """SELECT s.id, s.doi, s.title, s.fulltext::text AS fulltext,
                   (SELECT count(*) FROM chunks c WHERE c.source_id = s.id) AS n
            FROM sources s WHERE s.project_id=$1""", project_id)
-    found = await search_papers(search_text, contact_email=cfg.contact_email, limit=ONLINE_SEARCH_LIMIT)
+    found = await search_papers_multi(queries, contact_email=cfg.contact_email, limit=ONLINE_SEARCH_LIMIT)
     # Keyword relevance alone returns unrelated fields; keep only papers whose title+abstract
     # actually match this search (falls back to the API order if embedding fails).
     papers, reranked = await rerank_by_similarity(embedder, search_text, found.papers)
@@ -1475,7 +1479,7 @@ async def search_and_store(pool, s3, embedder, tokenizer, cfg, project_id, threa
             max_pdf_bytes=cfg.max_pdf_mb * 1024 * 1024,
             store_pdf=lambda key, data: s3.put_object(Bucket=cfg.s3_bucket, Key=key, Body=data))
     results = reused + results
-    stats = {**found.stats, "errors": found.errors, "order": "embedding_similarity" if reranked else "api_relevance", "relevant": len(papers), "picked": len(picked) + len(reused),
+    stats = {**found.stats, "queries": queries, "errors": found.errors, "order": "embedding_similarity" if reranked else "api_relevance", "relevant": len(papers), "picked": len(picked) + len(reused),
              "reused": len(reused),
              "stored": sum(bool(r.chunks) for r in results),
              "full_text": sum(r.fulltext == "full_text" for r in results),

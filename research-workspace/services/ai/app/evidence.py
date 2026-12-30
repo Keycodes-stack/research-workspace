@@ -30,6 +30,8 @@ from .orchestration.schema import ContextChunk
 from .routes_tasks import MAX_PASSAGES_PER_SOURCE, _cross_check_note, progress, reading_order, search_and_store
 from .verification.verifier import VerifyConfig
 from .word_export import validate_rich_document, validate_sfdt
+from .finding_fields import extract_finding_fields
+from .queries import generate_queries
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["evidence"])
@@ -433,8 +435,13 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
     embedder, tokenizer, s3 = get_embedder(), get_tokenizer(), get_s3()
     if row["mode"] != "closed_repository" and online:
         try:
+            run_llms, _panel = await load_project_llms(pool, project_id)
+            queries = await generate_queries(search_text(project, wp), llm=run_llms[0] if run_llms else None)
+            await pool.execute("UPDATE evidence_runs SET queries=$2::jsonb WHERE task_id=$1",
+                               task_id, json.dumps(queries))
             results, _picked, _found, _stats = await search_and_store(
-                pool, s3, embedder, tokenizer, cfg, project_id, task_id, search_text(project, wp), reuse_known=True)
+                pool, s3, embedder, tokenizer, cfg, project_id, task_id, search_text(project, wp),
+                reuse_known=True, queries=queries)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -549,11 +556,14 @@ async def store_items(conn, run_id, task_id: UUID, project_id: UUID, items: list
     for seq, item in enumerate(items, start=offset + 1):
         await conn.execute(
             """INSERT INTO evidence_items (run_id, task_id, project_id, seq, claim_text, quote, status, found_by,
-                   confirmed, chunk_ids, source_id, source_title, doi, source_url, origin, pub_year, accessed_on)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)""",
+                   confirmed, chunk_ids, source_id, source_title, doi, source_url, origin, pub_year, accessed_on,
+                   technology, operating_conditions, limitations, relevance_note, impact, confidence)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)""",
             run_id, task_id, project_id, seq, item["claim_text"], item["quote"], item["status"],
             item["found_by"], item["confirmed"], item["chunk_ids"], item["source_id"], item["source_title"],
-            item["doi"], item["source_url"], item["origin"], item["pub_year"], item["accessed_on"])
+            item["doi"], item["source_url"], item["origin"], item["pub_year"], item["accessed_on"],
+            item.get("technology"), item.get("operating_conditions"), item.get("limitations"),
+            item.get("relevance_note"), item.get("impact"), item.get("confidence"))
 
 
 UNVERIFIED_NOTE = "No claim could be verified against the sources. The closest passages are listed as unverified evidence."
@@ -601,7 +611,10 @@ async def _build_items(pool, result) -> list[dict[str, Any]]:
         found_by = sorted({m for m, checks in result.checks.items() for c in checks
                            if c.verified and (c.quote == claim.quote or c.claim_text == claim.text)})
         source_id = first["source_id"] if first else None
+        fields = extract_finding_fields(claim.text, claim.quote or "", confirmed=bool(claim.confirmed),
+                                        found_by=found_by)
         out.append({
+            **fields,
             "claim_text": claim.text, "quote": claim.quote or "",
             "status": "verified" if claim.confirmed else "pending",
             "found_by": found_by, "confirmed": bool(claim.confirmed), "chunk_ids": ids,
@@ -836,6 +849,7 @@ def _plain(node: dict[str, Any]) -> str:
 def _run_out(r) -> dict[str, Any]:
     d = dict(r)
     d["models"] = json.loads(d["models"]) if isinstance(d.get("models"), str) else (d.get("models") or {})
+    d["queries"] = json.loads(d["queries"]) if isinstance(d.get("queries"), str) else (d.get("queries") or [])
     for k in ("task_id", "project_id", "id"):
         if d.get(k) is not None:
             d[k] = str(d[k])
@@ -859,6 +873,7 @@ def _item_out(r) -> dict[str, Any]:
 
 _ITEM_SQL = """SELECT i.id, i.task_id, i.project_id, i.seq, i.claim_text, i.quote, i.status, i.found_by, i.confirmed,
                       i.chunk_ids, i.source_id, i.source_title, i.doi, i.source_url, i.origin, i.pub_year, i.accessed_on,
+                      i.technology, i.operating_conditions, i.limitations, i.relevance_note, i.impact, i.confidence,
                       i.created_at, w.code AS work_package_code, w.title AS work_package_title
                FROM evidence_items i JOIN tasks t ON t.id = i.task_id
                LEFT JOIN work_packages w ON w.id = t.work_package_id"""
@@ -877,7 +892,7 @@ async def project_evidence(q: str | None = None, work_package: str | None = None
         """SELECT t.id AS task_id, t.project_id, COALESCE(r.status, 'not_started') AS status, r.question,
                   r.statement, COALESCE(r.papers_read, 0) AS papers_read, r.models, r.error,
                   COALESCE(r.references_added, false) AS references_added,
-                  r.started_at, r.finished_at, w.code, w.title AS work_package_title
+                  r.started_at, r.finished_at, r.queries, w.code, w.title AS work_package_title
            FROM tasks t JOIN work_packages w ON w.id = t.work_package_id
            LEFT JOIN evidence_runs r ON r.task_id = t.id
            WHERE t.project_id=$1 ORDER BY w.code NULLS LAST, r.started_at NULLS FIRST""", pid)
@@ -932,7 +947,7 @@ async def task_evidence(task_id: UUID, user: UUID = Depends(require_user), pool=
     await task_for_user(pool, task_id, user, "viewer")
     run = await pool.fetchrow(
         """SELECT task_id, status, question, statement, papers_read, models, error, references_added, started_at,
-                  finished_at, model_a, model_b, judge, disagreement FROM evidence_runs WHERE task_id=$1""", task_id)
+                  finished_at, queries, model_a, model_b, judge, disagreement FROM evidence_runs WHERE task_id=$1""", task_id)
     rows = await pool.fetch(f"{_ITEM_SQL} WHERE i.task_id=$1 ORDER BY i.seq", task_id)
     if run is None:
         return {"run": None, "items": [_item_out(r) for r in rows]}

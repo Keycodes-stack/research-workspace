@@ -25,6 +25,8 @@ from .routes_roles import router as roles_router
 from .evidence import router as evidence_router, sweep_stale
 from .refine import router as refine_router
 from .routes_suggest import router as suggest_router
+from .routes_monitoring import router as monitoring_router
+from .monitoring import monitoring_loop
 
 
 @asynccontextmanager
@@ -38,7 +40,9 @@ async def lifespan(app: FastAPI):
         await sweep_stale(await get_pool())
     except Exception:
         pass
+    monitor = asyncio.create_task(monitoring_loop(get_pool, get_embedder))
     yield
+    monitor.cancel()
     await close_all()
 
 
@@ -65,6 +69,7 @@ app.include_router(approvals_router)
 app.include_router(evidence_router)
 app.include_router(refine_router)
 app.include_router(suggest_router)
+app.include_router(monitoring_router)
 
 
 @app.get("/health")
