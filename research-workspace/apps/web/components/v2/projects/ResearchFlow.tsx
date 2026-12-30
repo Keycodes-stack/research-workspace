@@ -7,7 +7,7 @@ import type {
 } from "@/lib/types";
 
 /**
- * The research flow, panel-of-models comparison and capabilities sections for the
+ * The research flow and panel-of-models comparison sections for the
  * project page, in the old design language (rounded-[20px] card, #EDEDF0 border,
  * text-lg heading, rounded-md chips, blue accent). Every count and status here is
  * live data or an honest "not yet" — nothing is filled in for show.
@@ -257,125 +257,5 @@ export function ModelComparisonTable({ rows, title = "Panel of models — compar
         </table>
       </div>
     </div>
-  );
-}
-
-type Capability = { title: string; detail: string; status: string };
-
-/**
- * What the system is doing on this project, capability by capability, each with
- * its live count or status from the monitoring, evidence and decision data.
- * A capability with no data yet says so instead of showing a made-up number.
- */
-export function CapabilitiesPanel({ projectId, refreshKey = 0 }: {
-  projectId: string;
-  refreshKey?: number;
-}) {
-  const [caps, setCaps] = useState<Capability[] | null>(null);
-  const [entities, setEntities] = useState<string[]>([]);
-  useEffect(() => {
-    let live = true;
-    const settle = <T,>(p: Promise<T>) => p.catch(() => null);
-    void Promise.all([
-      settle(api.monitoring(projectId)),
-      settle(api.projectEvidence(projectId)),
-      settle(api.decision(projectId)),
-    ]).then(([monitoring, evidence, decision]) => {
-      if (!live) return;
-      const categories = monitoring?.source_categories ?? {};
-      const sourceTotal = Object.values(categories).reduce((sum, n) => sum + n, 0);
-      const categoryCount = Object.values(categories).filter((n) => n > 0).length;
-      const items = evidence?.items ?? [];
-      const technologies = [...new Set(items.map((i) => i.technology).filter(Boolean))] as string[];
-      const sources = [...new Set(items.map((i) => i.source_title).filter(Boolean))] as string[];
-      const packages = [...new Set(items.map((i) => i.work_package_title).filter(Boolean))] as string[];
-      setEntities([
-        ...technologies.map((t) => `Technology: ${t}`),
-        ...packages.map((t) => `Work package: ${t}`),
-        ...sources.slice(0, 8).map((t) => `Source: ${t}`),
-      ]);
-      const report = decision?.report ?? null;
-      setCaps([
-        {
-          title: "Continuous Research Intelligence",
-          detail: "New evidence is watched for and turned into review signals.",
-          status: monitoring
-            ? `${monitoring.counts.total} signal${monitoring.counts.total === 1 ? "" : "s"} · ${monitoring.counts.unread} unread`
-            : "Not available yet",
-        },
-        {
-          title: "Evidence Verification Engine",
-          detail: "Every claim is checked against the source text before it counts.",
-          status: evidence
-            ? `${evidence.summary.claims_supported} claims supported · ${evidence.summary.need_verification} need verification`
-            : "Not available yet",
-        },
-        {
-          title: "Research Knowledge Graph",
-          detail: "Technologies, work packages and sources linked through the evidence.",
-          status: items.length > 0
-            ? `${technologies.length} technologies · ${packages.length} work packages · ${sources.length} sources linked`
-            : "No linked evidence yet",
-        },
-        {
-          title: "Multi-source Intelligence",
-          detail: "Academic, standards, industry, manufacturer and commercial sources together.",
-          status: sourceTotal > 0
-            ? `${sourceTotal} sources across ${categoryCount} categor${categoryCount === 1 ? "y" : "ies"}`
-            : "No sources collected yet",
-        },
-        {
-          title: "Decision Intelligence",
-          detail: "Go, conditional go or no-go, with the evidence behind it.",
-          status: report
-            ? `${{ go: "GO", conditional_go: "Conditional GO", no_go: "NO-GO" }[report.recommendation] ?? report.recommendation} · ${report.status === "approved" ? "approved" : "draft, needs human approval"}`
-            : "No decision report yet",
-        },
-        {
-          title: "Continuous Monitoring",
-          detail: "Monitoring runs across all work packages, not just at the decision stage.",
-          status: monitoring
-            ? monitoring.settings.enabled
-              ? `Automatic check every ${monitoring.settings.interval_hours} hours`
-              : "Automatic check is off"
-            : "Not available yet",
-        },
-      ]);
-    });
-    return () => { live = false; };
-  }, [projectId, refreshKey]);
-
-  return (
-    <section className={CARD}>
-      <h2 className={H2}>Capabilities</h2>
-      <p className="mt-1 text-sm text-[#667085]">
-        What the system is doing on this project, with the live count behind each capability.
-      </p>
-      {caps === null ? (
-        <p className="mt-4 text-sm text-[#667085]">Loading capabilities…</p>
-      ) : (
-        <ul className="mt-4 grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {caps.map((cap) => (
-            <li key={cap.title} className="rounded-[14px] border border-[#EDEDF0] bg-white p-4">
-              <p className="text-sm font-semibold text-[#101D37]">{cap.title}</p>
-              <p className="mt-1 text-sm text-[#667085]">{cap.detail}</p>
-              <p className="mt-2 text-xs font-medium text-[#344054]">{cap.status}</p>
-              {cap.title === "Research Knowledge Graph" && entities.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {entities.slice(0, 10).map((entity) => (
-                    <span key={entity} className={`${CHIP} bg-[#F2F4F7] text-[#475467]`}>{entity}</span>
-                  ))}
-                  {entities.length > 10 && (
-                    <span className={`${CHIP} bg-[#F2F4F7] text-[#475467]`}>
-                      +{entities.length - 10} more linked
-                    </span>
-                  )}
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
   );
 }
