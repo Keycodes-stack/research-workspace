@@ -46,7 +46,8 @@ export function citeSources(chunks: AskResult["chunks"]) {
         };
         bySource.set(m.source_id, s);
       }
-      if (!s.passages.some((p) => p.chunkId === id && p.quote === quote)) {
+      // One excerpt per passage: the same chunk quoted by several claims shows once.
+      if (!s.passages.some((p) => p.chunkId === id)) {
         s.passages.push({ chunkId: id, quote, pages: pageLabel(m), text: m.text });
       }
       if (!out.includes(s.n)) out.push(s.n);
@@ -73,7 +74,15 @@ export function answerFacts(r: AskResult): string[] {
   }
   if (g.papers_read != null) facts.push(`${g.papers_read} source${g.papers_read === 1 ? "" : "s"} read`);
   const v = r.verification;
-  facts.push(`${v.verified} claim${v.verified === 1 ? "" : "s"} verified` + (v.purged ? `, ${v.purged} removed` : ""));
+  // The claims on screen are the verified count; the server total can include claims the
+  // merge folded together, which read as two different numbers for the same answer.
+  const verified = r.claims && r.claims.length > 0 ? r.claims.length : v.verified;
+  facts.push(`${verified} claim${verified === 1 ? "" : "s"} verified` + (v.purged ? `, ${v.purged} removed` : ""));
   if (r.timings?.total_s != null) facts.push(`${r.timings.total_s} s`);
   return facts;
+}
+
+/** Model text sometimes joins sentences with no space ("…service.The pipe…"); restore it for display. */
+export function spacedText(text: string): string {
+  return text.replace(/([.!?])([A-Z])/g, "$1 $2").replace(/\s{2,}/g, " ").trim();
 }
