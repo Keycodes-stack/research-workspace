@@ -511,6 +511,35 @@ async def _prior_context(pool, completed_task_ids: list[UUID]) -> str | None:
     return format_prior_context([dict(r) for r in rows])
 
 
+def _unwrap_deliverables(text: str) -> str:
+    """Models sometimes answer with a JSON object of deliverable sections instead of
+    Markdown (live 30 Dec: {"deliverables": {"Research report": "## Research report..."}}).
+    Unwrap it into the labelled Markdown sections; anything else passes through."""
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```(?:json)?\s*|\s*```$", "", stripped)
+    if not stripped.startswith("{"):
+        return text
+    try:
+        parsed = json.loads(stripped)
+    except Exception:
+        return text
+    sections = parsed.get("deliverables") if isinstance(parsed, dict) else None
+    if not isinstance(sections, dict) or not sections:
+        # Or the sections at top level: {"Research report": "...", ...}
+        sections = parsed if isinstance(parsed, dict) and parsed and all(
+            isinstance(v, str) for v in parsed.values()) else None
+    if not sections:
+        return text
+    parts = []
+    for title, body in sections.items():
+        body = str(body or "").strip()
+        if not body:
+            continue
+        parts.append(body if body.startswith("#") else f"## {title}\n\n{body}")
+    return "\n\n".join(parts) if parts else text
+
+
 async def _judge_document(pool, project_id: UUID, user_id: UUID | None, draft: dict,
                           items: list[dict], packages: list[dict],
                           incomplete: list[dict],
@@ -585,7 +614,7 @@ async def _judge_document(pool, project_id: UUID, user_id: UUID | None, draft: d
         except Exception:
             log.exception("judge document: %s failed for project %s", slot, project_id)
             continue
-        text = (raw or "").strip()
+        text = _unwrap_deliverables((raw or "").strip())
         if len(text) >= 200:
             body, used = text, labels[slot]["label"]
             break
