@@ -1,5 +1,5 @@
 import type {
-  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, ResearchSettings, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, DiscoveredPaper, DiscoverStandaloneResult, IngestSelectedResult, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole, CanvasData, CanvasProposal, CanvasRecommendations, CanvasTrigger,
+  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, ResearchSettings, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, DiscoveredPaper, DiscoverStandaloneResult, IngestSelectedResult, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole, CanvasData, CanvasProposal, CanvasRecommendations, CanvasTrigger, MonitoringDashboard, DecisionReport,
 } from "./types";
 import type { IntakeResponse, ProjectDraft, ProjectInsights } from "./projectIntake";
 
@@ -363,6 +363,22 @@ export const api = {
     return call<EvidenceLibrary>(`/projects/${pid}/evidence${qs ? `?${qs}` : ""}`);
   },
   taskEvidence: (tid: string) => call<{ run: EvidenceRun | null; items: EvidenceItem[] }>(`/tasks/${tid}/evidence`),
+  monitoring: (pid: string) => call<MonitoringDashboard>(`/projects/${pid}/monitoring`),
+  monitoringCheck: (pid: string) =>
+    call<{ checked: boolean; new_signals: number; relevant?: number; queries?: string[] }>(
+      `/projects/${pid}/monitoring/check`, { method: "POST" }),
+  monitoringSettings: (pid: string, body: { enabled?: boolean; interval_hours?: number }) =>
+    call<{ settings: MonitoringDashboard["settings"] }>(`/projects/${pid}/monitoring/settings`,
+      { method: "PUT", body: JSON.stringify(body) }),
+  signalStatus: (pid: string, sid: string, status: "read" | "dismissed" | "unread") =>
+    call<{ signal: unknown }>(`/projects/${pid}/monitoring/signals/${sid}`,
+      { method: "PATCH", body: JSON.stringify({ status }) }),
+  decision: (pid: string) =>
+    call<{ report: DecisionReport | null; limitations_note: string }>(`/projects/${pid}/decision`),
+  decisionGenerate: (pid: string) =>
+    call<{ report: DecisionReport; limitations_note: string }>(`/projects/${pid}/decision/generate`, { method: "POST" }),
+  decisionApprove: (pid: string, rid: string) =>
+    call<{ report: DecisionReport; limitations_note: string }>(`/projects/${pid}/decision/${rid}/approve`, { method: "POST" }),
   /** The references block as rich text, for the Workspace's "Insert references" action. */
   taskReferences: (tid: string) => call<{ heading: string; doc: unknown }>(`/tasks/${tid}/evidence/references`),
   /** The gate report for a work package: research, evidence, sources, measurements and audit trail. */

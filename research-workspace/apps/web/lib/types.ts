@@ -23,7 +23,28 @@ export interface Project {
 export interface SourceRow {
   id: string; title: string | null; doi: string | null; filename: string | null;
   origin: string; fulltext: string; year: number | null; page_count: number | null; chunks: number;
+  category?: string; provider?: string | null; venue?: string | null; source_url?: string | null;
 }
+export type SourceCategory = "academic" | "standards" | "industry" | "manufacturer" | "commercial";
+export type EvidenceSignal = {
+  id: string; project_id: string; kind: string; title: string; detail: string | null;
+  source_doi: string | null; source_url: string | null; category: string | null;
+  affected_item_ids: string[]; status: "unread" | "read" | "dismissed"; created_at: string;
+};
+export type MonitoringDashboard = {
+  settings: { enabled: boolean; interval_hours: number; last_checked_at: string | null;
+              next_check_at: string | null; last_result: string | null };
+  signals: EvidenceSignal[];
+  counts: { unread: number; total: number; last_7_days: number };
+  signals_by_day: { day: string; count: number }[];
+  source_categories: Record<string, number>;
+};
+export type DecisionReport = {
+  id: string; recommendation: "go" | "conditional_go" | "no_go"; summary: string;
+  risks: { risk: string; detail: string; severity: string }[];
+  evidence_ids: string[]; status: "draft" | "approved";
+  approved_at: string | null; created_at: string;
+};
 /** One paper returned by project-less discovery (POST /discover) for the new-project wizard. */
 export interface DiscoveredPaper {
   title: string; doi: string | null; authors: string[]; venue: string | null;
@@ -250,6 +271,7 @@ export type EvidenceRun = {
   judge?: { verdict?: Record<string, unknown> | null; raw?: string[] } | null;
   /** Passage metadata for every chunk the stored drafts cite, keyed by chunk id. */
   chunks?: Record<string, ChunkMeta>;
+  queries?: string[];
 };
 
 export type EvidenceItem = {
@@ -271,6 +293,12 @@ export type EvidenceItem = {
   origin: string | null;
   pub_year: number | null;
   created_at: string | null;
+  technology?: string | null;
+  operating_conditions?: string | null;
+  limitations?: string | null;
+  relevance_note?: string | null;
+  impact?: string | null;
+  confidence?: string | null;
 };
 
 export type EvidenceMeasurement = {
