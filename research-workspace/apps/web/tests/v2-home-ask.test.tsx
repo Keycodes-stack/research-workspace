@@ -72,7 +72,7 @@ describe("answer helpers", () => {
     const list = sources();
     expect(list.map((s) => [s.n, s.title, s.origin])).toEqual([
       [1, "Thermal DNA melting", "Found via OpenAlex"], [2, "GC and stability", "Uploaded PDF"]]);
-    expect(list[0].passages.map((p) => p.pages)).toEqual(["pp. 3–4", "pp. 3–4"]);
+    expect(list[0].passages.map((p) => p.pages)).toEqual(["pp. 3–4"]);  // same passage quoted twice: one excerpt
     expect(list[0].url).toBe("https://doi.org/10.1/abc");
   });
 
