@@ -85,3 +85,26 @@ def test_affected_findings_and_decide():
     rec, risks = decide(many, 0)
     assert rec == "conditional_go"  # never plain Go without internal data/lab validation
     assert any("lab" in r["detail"] for r in risks)
+
+
+def test_monitoring_overview_is_member_scoped():
+    from uuid import uuid4
+    from app.routes_monitoring import monitoring_overview
+
+    queries = []
+
+    class FakePool:
+        async def fetch(self, sql, *args):
+            queries.append(sql)
+            if "FROM projects p" in sql:
+                return [{"id": uuid4(), "name": "ADNOC", "slug": "adnoc", "unread": 2, "total": 3,
+                         "enabled": True, "interval_hours": 24,
+                         "last_checked_at": None, "next_check_at": None}]
+            return [{"id": uuid4(), "project_id": uuid4(), "project_name": "ADNOC",
+                     "project_slug": "adnoc", "title": "New paper", "status": "unread",
+                     "category": "academic", "affected_item_ids": [], "created_at": None}]
+
+    out = asyncio.run(monitoring_overview(user=uuid4(), pool=FakePool()))
+    assert out["counts"] == {"unread": 2, "total": 3, "projects": 1}
+    assert out["signals"][0]["project_name"] == "ADNOC"
+    assert all("project_members" in q for q in queries)
