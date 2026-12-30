@@ -29,6 +29,7 @@ from .routes_monitoring import router as monitoring_router
 from .monitoring import monitoring_loop
 from .pipeline_auto import router as pipeline_auto_router, sweep_pipelines
 from .suggestions import router as suggestions_router
+from .routes_final_document import router as final_document_router
 
 
 @asynccontextmanager
@@ -77,6 +78,7 @@ app.include_router(suggest_router)
 app.include_router(monitoring_router)
 app.include_router(pipeline_auto_router)
 app.include_router(suggestions_router)
+app.include_router(final_document_router)
 
 
 @app.get("/health")
