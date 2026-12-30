@@ -22,7 +22,7 @@ export default function GlobalSignalsPanel() {
   const load = useCallback(() => {
     api.monitoringOverview()
       .then((d) => { setData(d); setError(null); })
-      .catch((e) => setError(e instanceof Error ? e.message : "Could not load signals. Please try again."));
+      .catch(() => setError("Could not load signals just now. Please try again."));
   }, []);
   useEffect(() => { load(); }, [load]);
 

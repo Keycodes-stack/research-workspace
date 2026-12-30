@@ -26,7 +26,7 @@ export default function MonitoringPanel({ id }: { id: string }) {
 
   const load = useCallback(() => {
     api.monitoring(id).then((d) => { setData(d); setError(null); })
-      .catch((e) => setError(e instanceof Error ? e.message : "Could not load monitoring."));
+      .catch(() => setError("Could not load monitoring just now. Please try again."));
     api.decision(id).then((d) => { setReport(d.report); setNote(d.limitations_note); }).catch(() => {});
   }, [id]);
   useEffect(() => { load(); }, [load]);
@@ -34,7 +34,7 @@ export default function MonitoringPanel({ id }: { id: string }) {
   const act = async (key: string, fn: () => Promise<unknown>) => {
     setBusy(key);
     try { await fn(); load(); }
-    catch (e) { setError(e instanceof Error ? e.message : "That did not work. Please try again."); }
+    catch { setError("That did not work just now. Please try again."); }
     finally { setBusy(null); }
   };
 
