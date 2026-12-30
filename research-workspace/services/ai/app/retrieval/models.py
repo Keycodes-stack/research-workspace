@@ -37,6 +37,7 @@ class Paper:
     score_breakdown: dict = field(default_factory=dict)
     provider: str = "openalex"   # which API returned the record
     category: str = "academic"   # academic | standards | industry | manufacturer | commercial
+    angle: str = ""              # search angle that found it (core/technical/standards/...)
 
 
 @dataclass

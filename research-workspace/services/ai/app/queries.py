@@ -78,3 +78,20 @@ async def generate_queries(topic: str, llm=None, limit: int = MAX_QUERIES,
         return queries or fallback
     except Exception:
         return fallback
+
+
+def deterministic_queries_with_angles(topic: str, limit: int = MAX_QUERIES) -> list[tuple[str, str]]:
+    """Facet queries with their angle label, for the signals radar (which angle found evidence)."""
+    base = search_query(topic)
+    words = base.split()
+    core = " ".join(words[:8]) if words else topic.strip()
+    if not core:
+        return []
+    out: list[tuple[str, str]] = [("core", core)]
+    for facet, label in _FACETS:
+        if len(out) >= limit:
+            break
+        q = f"{core} {facet}"
+        if q not in {x[1] for x in out}:
+            out.append((label, q))
+    return out[:limit]

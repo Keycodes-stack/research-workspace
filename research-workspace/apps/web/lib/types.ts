@@ -26,11 +26,27 @@ export interface SourceRow {
   category?: string; provider?: string | null; venue?: string | null; source_url?: string | null;
 }
 export type SourceCategory = "academic" | "standards" | "industry" | "manufacturer" | "commercial";
+export type SignalAssessment = {
+  summary: string; impact: string | null;
+  severity: "high" | "medium" | "low";
+  relevance: "direct" | "indirect" | "weak";
+  confidence: "high" | "medium" | "low";
+  model?: string;
+};
 export type EvidenceSignal = {
   id: string; project_id: string; kind: string; title: string; detail: string | null;
   source_doi: string | null; source_url: string | null; category: string | null;
   affected_item_ids: string[]; status: "unread" | "read" | "dismissed"; created_at: string;
+  assessment?: SignalAssessment | null; angle?: string | null;
+  provider?: string | null; strength?: number | null;
 };
+export type ProjectRadar = {
+  categories: Record<string, { n: number; unread: number }>;
+  angles: Record<string, number>;
+  by_day: { day: string; count: number }[];
+  sources: Record<string, number>;
+};
+export type DecisionGateInfo = { gate_name: string; target_date: string | null; status: string };
 export type MonitoringDashboard = {
   settings: { enabled: boolean; interval_hours: number; last_checked_at: string | null;
               next_check_at: string | null; last_result: string | null };
@@ -38,6 +54,11 @@ export type MonitoringDashboard = {
   counts: { unread: number; total: number; last_7_days: number };
   signals_by_day: { day: string; count: number }[];
   source_categories: Record<string, number>;
+  gates?: DecisionGateInfo[];
+  affected_findings?: Record<string, {
+    id: string; claim_text: string; technology: string | null;
+    operating_conditions: string | null; confidence: string | null; status: string;
+  }>;
 };
 export type GlobalSignal = EvidenceSignal & {
   project_name: string; project_slug: string | null;
@@ -50,6 +71,8 @@ export type MonitoringOverview = {
   }[];
   signals: GlobalSignal[];
   counts: { unread: number; total: number; projects: number };
+  radar?: Record<string, ProjectRadar>;
+  gates?: Record<string, DecisionGateInfo>;
 };
 export type DecisionReport = {
   id: string; recommendation: "go" | "conditional_go" | "no_go"; summary: string;

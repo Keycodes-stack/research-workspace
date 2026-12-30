@@ -20,10 +20,11 @@ import {
   UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import Icon, { huge, untitled, type AnyIcon } from "./Icon";
-import { setToken } from "@/lib/api";
+import { api, setToken } from "@/lib/api";
+import { useEffect, useState } from "react";
 import { V2 } from "@/lib/v2/routes";
 
-type Item = { label: string; href: string | null; icon: AnyIcon; chevron?: boolean };
+type Item = { label: string; href: string | null; icon: AnyIcon; chevron?: boolean; badge?: number };
 
 const MAIN_MENU: Item[] = [
   { label: "Home", href: `${V2}/home`, icon: untitled(HomeLine) },
@@ -77,6 +78,11 @@ function NavItem({
       {item.chevron && !collapsed && (
         <Icon icon={untitled(ChevronRight)} size={20} className="shrink-0" />
       )}
+      {item.badge !== undefined && item.badge > 0 && !collapsed && (
+        <span className="rounded-full bg-[#175CD3] px-2 py-0.5 text-[10px] font-semibold text-white">
+          {item.badge}
+        </span>
+      )}
       {!item.href && !collapsed && (
         <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-medium text-[#CECECE]">
           Soon
@@ -117,6 +123,16 @@ export default function Sidebar({
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
+  const [unreadSignals, setUnreadSignals] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const load = () => api.monitoringOverview()
+      .then((d) => { if (alive) setUnreadSignals(d.counts.unread); })
+      .catch(() => {});
+    load();
+    const t = setInterval(load, 60000);
+    return () => { alive = false; clearInterval(t); };
+  }, [pathname]);
   const isActive = (href: string | null) =>
     href !== null && (pathname === href || pathname.startsWith(href + "/"));
 
@@ -170,7 +186,7 @@ export default function Sidebar({
         {MAIN_MENU.map((item) => (
           <NavItem
             key={item.label}
-            item={item}
+            item={item.label === "Signals & Monitoring" ? { ...item, badge: unreadSignals } : item}
             active={isActive(item.href)}
             collapsed={collapsed}
             onNavigate={onNavigate}

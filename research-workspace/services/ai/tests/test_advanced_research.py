@@ -2,8 +2,8 @@ import asyncio
 
 from app.categories import classify_source
 from app.finding_fields import extract_finding_fields
-from app.monitoring import affected_findings, decide
-from app.queries import deterministic_queries, generate_queries
+from app.monitoring import affected_findings, assess_signal, decide, parse_assessment
+from app.queries import deterministic_queries, deterministic_queries_with_angles, generate_queries
 from app.retrieval import crossref, semanticscholar
 from app.retrieval.models import Paper
 from app.retrieval.pipeline import merge_papers
@@ -96,6 +96,10 @@ def test_monitoring_overview_is_member_scoped():
     class FakePool:
         async def fetch(self, sql, *args):
             queries.append(sql)
+            if "GROUP BY s.project_id" in sql:
+                return []
+            if "FROM sources src" in sql or "decision_gates" in sql:
+                return []
             if "FROM projects p" in sql:
                 return [{"id": uuid4(), "name": "ADNOC", "slug": "adnoc", "unread": 2, "total": 3,
                          "enabled": True, "interval_hours": 24,
@@ -108,3 +112,40 @@ def test_monitoring_overview_is_member_scoped():
     assert out["counts"] == {"unread": 2, "total": 3, "projects": 1}
     assert out["signals"][0]["project_name"] == "ADNOC"
     assert all("project_members" in q for q in queries)
+
+
+def test_angles_cover_facets():
+    angled = deterministic_queries_with_angles("composite pipes corrosive flowlines UAE")
+    labels = [a for a, _q in angled]
+    assert labels[0] == "core"
+    assert "standards" in labels and "manufacturing" in labels
+    assert len({q for _a, q in angled}) == len(angled)
+
+
+def test_parse_assessment_clamps_and_rejects():
+    ok = parse_assessment('noise {"summary":"New RTP field data","impact":"Supports conditional go",'
+                          '"severity":"HIGH","relevance":"direct","confidence":"medium"} tail')
+    assert ok["severity"] == "high" and ok["relevance"] == "direct"
+    weird = parse_assessment('{"summary":"x","severity":"critical","relevance":"huge","confidence":"sure"}')
+    assert weird["severity"] == "medium" and weird["relevance"] == "indirect"
+    assert parse_assessment("no json here") is None
+    assert parse_assessment('{"impact":"no summary"}') is None
+
+
+def test_assess_signal_fallback_and_failure():
+    paper = Paper(title="GRE flowline field trial", abstract="Two years sour service, no failures.")
+
+    class Good:
+        name = "model_a:compat"
+        async def complete(self, system, user):
+            return '{"summary":"Field trial supports GRE","impact":"","severity":"medium","relevance":"direct","confidence":"high"}'
+
+    class Bad:
+        name = "model_b:gemini"
+        async def complete(self, system, user):
+            raise RuntimeError("down")
+
+    out = asyncio.run(assess_signal([Bad(), Good()], "ADNOC", "composite vs steel", paper, ["claim"]))
+    assert out["model"] == "model_a:compat" and out["relevance"] == "direct"
+    assert asyncio.run(assess_signal([Bad()], "ADNOC", "", paper, [])) is None
+    assert asyncio.run(assess_signal(None, "ADNOC", "", paper, [])) is None

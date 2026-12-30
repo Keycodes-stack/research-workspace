@@ -58,6 +58,7 @@ def merge_papers(*lists: list[Paper]) -> list[Paper]:
             cur.cited_by_count = max(cur.cited_by_count, p.cited_by_count)
             cur.relevance = max(cur.relevance, p.relevance)
             cur.abstract = cur.abstract or p.abstract
+            cur.angle = cur.angle or p.angle
             cur.year = cur.year or p.year
             cur.venue = cur.venue or p.venue
             if not cur.pdf_url and p.pdf_url:
@@ -278,7 +279,8 @@ async def search_papers(
 
 
 async def search_papers_multi(queries: list[str], *, contact_email: str = "", limit: int = 50,
-                              per_query_limit: int = 50) -> DiscoveryResult:
+                              per_query_limit: int = 50,
+                              angles: list[str] | None = None) -> DiscoveryResult:
     """Run several targeted queries and merge: dedupe by DOI/title, keep the best relevance each
     paper earned in any query. One query failing never fails the rest."""
     queries = [q for q in dict.fromkeys(q.strip() for q in queries if q and q.strip())]
@@ -286,16 +288,22 @@ async def search_papers_multi(queries: list[str], *, contact_email: str = "", li
         return DiscoveryResult(papers=[], dropped=[], stats={"queries": [], "found": 0}, errors=[])
     if len(queries) == 1:
         result = await search_papers(queries[0], contact_email=contact_email, limit=limit)
+        if angles:
+            for paper in result.papers:
+                paper.angle = paper.angle or angles[0]
         result.stats["queries"] = queries
         return result
     results = await asyncio.gather(
         *(search_papers(q, contact_email=contact_email, limit=per_query_limit) for q in queries),
         return_exceptions=True)
     lists, errors = [], []
-    for q, res in zip(queries, results):
+    for i, (q, res) in enumerate(zip(queries, results)):
         if isinstance(res, BaseException):
             errors.append(f"query:{q[:60]}:{res.__class__.__name__}")
         else:
+            if angles and i < len(angles):
+                for paper in res.papers:
+                    paper.angle = paper.angle or angles[i]
             lists.append(res.papers)
             errors += res.errors
     papers = merge_papers(*lists)

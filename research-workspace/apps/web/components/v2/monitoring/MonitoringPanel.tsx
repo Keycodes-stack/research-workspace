@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { DecisionReport, MonitoringDashboard } from "@/lib/types";
+import { ANGLE_LABEL, AssessmentChips, AngleBars, HeatStrip, RadarChart, Timeline } from "./Radar";
 
 const CATEGORY_LABEL: Record<string, string> = {
   academic: "Academic", standards: "Standards", industry: "Industry",
@@ -85,6 +86,47 @@ export default function MonitoringPanel({ id }: { id: string }) {
         )}
       </section>
 
+      {data && (
+        <section className={card}>
+          <h2 className="text-base font-semibold text-[#101D37]">Evidence radar</h2>
+          {(data.gates ?? []).map((g, i) => {
+            const days = g.target_date
+              ? Math.ceil((new Date(g.target_date).getTime() - Date.now()) / 86400000) : null;
+            return days !== null && days <= 30 && g.status === "Pending" ? (
+              <p key={i} className="mt-2 rounded-lg bg-[#FFFAEB] px-3 py-2 text-sm font-medium text-[#B54708]">
+                Decision gate {days < 0 ? "date passed" : `in ${days} day${days === 1 ? "" : "s"}`}: {g.gate_name}
+                {data.counts.unread > 0 ? ` — ${data.counts.unread} unread signal(s) to review before it.` : ""}
+              </p>
+            ) : null;
+          })}
+          <div className="mt-4 grid w-full grid-cols-1 gap-6 lg:grid-cols-2">
+            <div>
+              <RadarChart
+                values={Object.fromEntries(["academic","standards","industry","manufacturer","commercial"]
+                  .map((c) => [c, data.signals.filter((x) => x.category === c).length]))}
+                sources={data.source_categories} />
+              <div className="mt-3">
+                <HeatStrip values={Object.fromEntries(["academic","standards","industry","manufacturer","commercial"]
+                  .map((c) => [c, data.signals.filter((x) => x.category === c).length]))} />
+              </div>
+            </div>
+            <div className="flex flex-col gap-5">
+              <div>
+                <h3 className="mb-2 text-sm font-semibold text-[#101D37]">Search angles finding evidence</h3>
+                <AngleBars angles={data.signals.reduce<Record<string, number>>((acc, x) => {
+                  if (x.angle) acc[x.angle] = (acc[x.angle] ?? 0) + 1;
+                  return acc;
+                }, {})} />
+              </div>
+              <div>
+                <h3 className="mb-2 text-sm font-semibold text-[#101D37]">Signal timeline</h3>
+                <Timeline byDay={data.signals_by_day} />
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       <section className={card}>
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-base font-semibold text-[#101D37]">Signals</h2>
@@ -105,9 +147,11 @@ export default function MonitoringPanel({ id }: { id: string }) {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className={chip}>{s.status}</span>
                   {s.category && <span className={chip}>{CATEGORY_LABEL[s.category] ?? s.category}</span>}
+                  {s.angle && <span className={chip}>{ANGLE_LABEL[s.angle] ?? s.angle} angle</span>}
                   {s.affected_item_ids.length > 0 && (
                     <span className={chip}>may affect {s.affected_item_ids.length} finding(s)</span>
                   )}
+                  {s.assessment && <AssessmentChips a={s.assessment} />}
                   <span className="text-xs text-[#667085]">{new Date(s.created_at).toLocaleString()}</span>
                 </div>
                 {s.source_url ? (
@@ -116,7 +160,27 @@ export default function MonitoringPanel({ id }: { id: string }) {
                 ) : (
                   <span className="text-sm font-medium text-[#101D37]">{s.title}</span>
                 )}
-                {s.detail && <p className="text-sm text-[#667085]">{s.detail}</p>}
+                {s.assessment ? (
+                  <>
+                    <p className="text-sm text-[#344054]">{s.assessment.summary}</p>
+                    {s.assessment.impact && <p className="text-sm text-[#667085]">Impact: {s.assessment.impact}</p>}
+                  </>
+                ) : s.detail && <p className="text-sm text-[#667085]">{s.detail}</p>}
+                {s.affected_item_ids.length > 0 && data?.affected_findings && (
+                  <ul className="mt-1 flex flex-col gap-1">
+                    {s.affected_item_ids.map((fid) => {
+                      const f = data.affected_findings?.[fid];
+                      return f ? (
+                        <li key={fid} className="rounded-lg bg-[#F9FAFB] px-3 py-2 text-xs text-[#344054]">
+                          <span className="font-semibold">Finding:</span> {f.claim_text}
+                          {f.technology && <> · {f.technology}</>}
+                          {f.operating_conditions && <> · {f.operating_conditions}</>}
+                          {f.confidence && <> · confidence {f.confidence}</>}
+                        </li>
+                      ) : null;
+                    })}
+                  </ul>
+                )}
                 <div className="flex gap-2">
                   {s.status === "unread" && (
                     <button type="button" className={btn} disabled={busy !== null}

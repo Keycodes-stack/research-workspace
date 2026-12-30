@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from .access import check_role, project_for_user, role_in
 from .auth import require_user
 from .clients import get_pool
-from .deps import get_embedder
+from .deps import get_embedder, get_llms
 from .monitoring import LIMITATIONS_NOTE, check_project, decide, ensure_settings
 
 router = APIRouter(tags=["monitoring"])
@@ -24,7 +24,7 @@ def _out(row) -> dict:
             d[k] = v.isoformat()
         elif isinstance(v, list):
             d[k] = [str(x) if isinstance(x, UUID) else x for x in v]
-        elif isinstance(v, str) and k in ("risks",):
+        elif isinstance(v, str) and k in ("risks", "assessment"):
             try:
                 d[k] = json.loads(v)
             except ValueError:
@@ -66,9 +66,55 @@ async def monitoring_overview(user: UUID = Depends(require_user), pool=Depends(g
            JOIN projects p ON p.id = s.project_id
            JOIN project_members m ON m.project_id = p.id AND m.user_id = $1
            ORDER BY (s.status='unread') DESC, s.created_at DESC LIMIT 200""", user)
+    radar_rows = await pool.fetch(
+        """SELECT s.project_id, s.category, s.angle, count(*) AS n,
+                  count(*) FILTER (WHERE s.status='unread') AS unread,
+                  avg(s.strength) AS strength
+           FROM evidence_signals s
+           JOIN project_members m ON m.project_id = s.project_id AND m.user_id = $1
+           GROUP BY s.project_id, s.category, s.angle""", user)
+    source_rows = await pool.fetch(
+        """SELECT src.project_id, src.category, count(*) AS n FROM sources src
+           JOIN project_members m ON m.project_id = src.project_id AND m.user_id = $1
+           GROUP BY src.project_id, src.category""", user)
+    day_rows = await pool.fetch(
+        """SELECT s.project_id, date_trunc('day', s.created_at)::date AS day, count(*) AS n
+           FROM evidence_signals s
+           JOIN project_members m ON m.project_id = s.project_id AND m.user_id = $1
+           WHERE s.created_at > now() - interval '14 days'
+           GROUP BY s.project_id, day ORDER BY day""", user)
+    gate_rows = await pool.fetch(
+        """SELECT g.project_id, g.gate_name, g.target_date, g.status FROM decision_gates g
+           JOIN project_members m ON m.project_id = g.project_id AND m.user_id = $1
+           WHERE g.status = 'Pending' ORDER BY g.target_date NULLS LAST""", user)
+    radar: dict[str, dict] = {}
+    for r in radar_rows:
+        entry = radar.setdefault(str(r["project_id"]),
+                                 {"categories": {}, "angles": {}, "by_day": [], "sources": {}})
+        if r["category"]:
+            c = entry["categories"].setdefault(r["category"], {"n": 0, "unread": 0})
+            c["n"] += r["n"]; c["unread"] += r["unread"]
+        if r["angle"]:
+            entry["angles"][r["angle"]] = entry["angles"].get(r["angle"], 0) + r["n"]
+    for r in source_rows:
+        entry = radar.setdefault(str(r["project_id"]),
+                                 {"categories": {}, "angles": {}, "by_day": [], "sources": {}})
+        entry["sources"][r["category"]] = r["n"]
+    for r in day_rows:
+        entry = radar.setdefault(str(r["project_id"]),
+                                 {"categories": {}, "angles": {}, "by_day": [], "sources": {}})
+        entry["by_day"].append({"day": str(r["day"]), "count": r["n"]})
+    gates: dict[str, dict] = {}
+    for r in gate_rows:
+        gates.setdefault(str(r["project_id"]),
+                         {"gate_name": r["gate_name"],
+                          "target_date": str(r["target_date"]) if r["target_date"] else None,
+                          "status": r["status"]})
     return {
         "projects": [_out(r) for r in projects],
         "signals": [_out(r) for r in signals],
+        "radar": radar,
+        "gates": gates,
         "counts": {
             "unread": sum(r["unread"] for r in projects),
             "total": sum(r["total"] for r in projects),
@@ -93,12 +139,27 @@ async def monitoring_dashboard(project=Depends(project_for_user), pool=Depends(g
            GROUP BY day ORDER BY day""", pid)
     categories = await pool.fetch(
         """SELECT category, count(*) AS n FROM sources WHERE project_id=$1 GROUP BY category""", pid)
+    gates = await pool.fetch(
+        """SELECT gate_name, target_date, status FROM decision_gates
+           WHERE project_id=$1 ORDER BY target_date NULLS LAST LIMIT 5""", pid)
+    affected_ids = sorted({str(x) for s_ in signals for x in (s_["affected_item_ids"] or [])})
+    findings = {}
+    if affected_ids:
+        rows = await pool.fetch(
+            """SELECT id, claim_text, technology, operating_conditions, confidence, status
+               FROM evidence_items WHERE project_id=$1 AND id = ANY($2::uuid[])""",
+            pid, [UUID(x) for x in affected_ids])
+        findings = {str(r["id"]): _out(r) for r in rows}
     return {
         "settings": _out(settings),
         "signals": [_out(s) for s in signals],
         "counts": dict(counts),
         "signals_by_day": [{"day": str(r["day"]), "count": r["n"]} for r in by_day],
         "source_categories": {r["category"]: r["n"] for r in categories},
+        "gates": [{"gate_name": r["gate_name"],
+                   "target_date": str(r["target_date"]) if r["target_date"] else None,
+                   "status": r["status"]} for r in gates],
+        "affected_findings": findings,
     }
 
 
@@ -121,7 +182,11 @@ async def update_settings(body: SettingsIn, project=Depends(project_for_user),
 async def check_now(project=Depends(project_for_user), user: UUID = Depends(require_user),
                     pool=Depends(get_pool)):
     check_role(await role_in(pool, project["id"], user), "researcher")
-    result = await check_project(pool, get_embedder(), project["id"])
+    try:
+        llms = get_llms()
+    except Exception:
+        llms = None
+    result = await check_project(pool, get_embedder(), project["id"], llms=llms)
     return result
 
 
