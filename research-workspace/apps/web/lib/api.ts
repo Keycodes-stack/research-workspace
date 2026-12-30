@@ -1,5 +1,5 @@
 import type {
-  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, ResearchSettings, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, DiscoveredPaper, DiscoverStandaloneResult, IngestSelectedResult, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole, CanvasData, CanvasProposal, CanvasRecommendations, CanvasTrigger, MonitoringDashboard, MonitoringOverview, DecisionReport, PipelineRunResult, PipelineStatus, TemplateWorkPackagesResult, KnowledgeSource,
+  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, ResearchSettings, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, DiscoveredPaper, DiscoverStandaloneResult, IngestSelectedResult, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole, CanvasData, CanvasProposal, CanvasRecommendations, CanvasTrigger, MonitoringDashboard, MonitoringOverview, DecisionReport, DecisionVersion, FinalDocumentMessage, PipelineRunResult, PipelineStatus, TemplateWorkPackagesResult, KnowledgeSource,
 } from "./types";
 import type { IntakeResponse, ProjectDraft, ProjectInsights } from "./projectIntake";
 
@@ -398,6 +398,16 @@ export const api = {
     call<{ report: DecisionReport | null; limitations_note: string; final_document?: DecisionReport["final_document"] }>(`/projects/${pid}/decision`),
   decisionGenerate: (pid: string) =>
     call<{ report: DecisionReport; limitations_note: string; final_document?: DecisionReport["final_document"] }>(`/projects/${pid}/decision/generate`, { method: "POST" }),
+  decisionVersions: (pid: string) =>
+    call<{ versions: DecisionVersion[] }>(`/projects/${pid}/decision/versions`),
+  decisionVersion: (pid: string, rid: string) =>
+    call<{ report: DecisionReport; limitations_note: string; final_document?: DecisionReport["final_document"] }>(`/projects/${pid}/decision/${rid}`),
+  finalDocumentChat: (pid: string) =>
+    call<{ messages: FinalDocumentMessage[] }>(`/projects/${pid}/final-document/chat`),
+  finalDocumentAsk: (pid: string, question: string, reportId?: string) =>
+    call<{ messages: FinalDocumentMessage[]; suggestions: string[] }>(
+      `/projects/${pid}/final-document/chat`,
+      { method: "POST", body: JSON.stringify({ question, report_id: reportId ?? null }) }),
   decisionApprove: (pid: string, rid: string) =>
     call<{ report: DecisionReport; limitations_note: string; final_document?: DecisionReport["final_document"] }>(`/projects/${pid}/decision/${rid}/approve`, { method: "POST" }),
   /** Update part of a project's research settings (only the fields sent change). Used for the
