@@ -18,6 +18,11 @@ const ORIGIN_LABEL: Record<string, string> = {
   crossref: "Crossref",
 };
 
+const CATEGORY_LABEL: Record<string, string> = {
+  academic: "Academic", standards: "Standards", industry: "Industry",
+  manufacturer: "Manufacturer", commercial: "Commercial",
+};
+
 const RUN_CHIP: Record<string, { label: string; cls: string }> = {
   not_started: { label: "Not started", cls: "bg-[#F2F4F7] text-[#344054]" },
   queued: { label: "Queued", cls: "bg-[#F2F4F7] text-[#344054]" },
@@ -312,6 +317,7 @@ export default function EvidenceLibrary({ id }: { id: string }) {
                     </span>
                   ))}
                   {it.origin && <span className="rounded-full bg-[#F2F4F7] px-2 py-0.5 text-xs text-[#344054]">{ORIGIN_LABEL[it.origin] ?? it.origin}</span>}
+                  {it.source_category && <span className="rounded-full bg-[#EFF8FF] px-2 py-0.5 text-xs font-medium text-[#1849A9]">{CATEGORY_LABEL[it.source_category] ?? it.source_category}</span>}
                   {it.technology && <span className="rounded-full bg-[#F2F4F7] px-2 py-0.5 text-xs text-[#344054]">{it.technology}</span>}
                   {it.confidence && <span className="rounded-full bg-[#F2F4F7] px-2 py-0.5 text-xs text-[#344054]">confidence: {it.confidence}</span>}
                 </div>
