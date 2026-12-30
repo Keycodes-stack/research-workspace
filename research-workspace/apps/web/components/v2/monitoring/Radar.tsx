@@ -38,8 +38,12 @@ export function RadarChart({
     CATEGORIES.map((_, i) => point(i, frac).join(",")).join(" ");
   const web = CATEGORIES.map((c, i) => point(i, (values[c] ?? 0) / max).join(",")).join(" ");
   const hasAny = CATEGORIES.some((c) => (values[c] ?? 0) > 0);
+  // Side axis labels ("0 signals · 0 sources") are wider than the chart, so the
+  // viewBox carries horizontal padding — otherwise they clip at the card edge.
+  const padX = 68, padY = 18;
   return (
-    <svg viewBox={`0 0 ${size} ${size}`} className="mx-auto w-full max-w-[360px]" role="img"
+    <svg viewBox={`${-padX} ${-padY} ${size + padX * 2} ${size + padY * 2}`}
+      className="mx-auto w-full max-w-[456px]" role="img"
       aria-label="Signals radar by evidence category">
       {[0.25, 0.5, 0.75, 1].map((f) => (
         <polygon key={f} points={ring(f)} fill="none" stroke={GRID} strokeWidth="1" />
