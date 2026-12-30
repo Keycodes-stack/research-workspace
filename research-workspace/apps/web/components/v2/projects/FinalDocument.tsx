@@ -299,7 +299,14 @@ export default function FinalDocumentPanel({ projectId, refreshKey = 0 }: { proj
   };
 
   return <section className="w-full rounded-[20px] border border-[#EDEDF0] bg-white p-5">
-    <h2 className="text-lg font-semibold text-[#101D37]">Final judge document</h2>
+    <div className="flex flex-wrap items-center gap-3">
+      <h2 className="text-lg font-semibold text-[#101D37]">Final judge document</h2>
+      <span className="flex-1" />
+      <Link href={`${V2}/projects/${projectId}/final-document`}
+        className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2 text-sm font-semibold text-[#101D37] no-underline">
+        Open final document
+      </Link>
+    </div>
     <p className="mt-1 text-sm text-[#667085]">
       The closing feasibility document from the full research — Model A, Model B and the Judge,
       brought together. It stays a draft until a person approves it.
