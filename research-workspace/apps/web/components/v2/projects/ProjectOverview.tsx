@@ -6,17 +6,15 @@ import { useEffect, useState } from "react";
 import TopBar from "@/components/v2/dashboard/TopBar";
 import ProjectsPanel from "@/components/v2/dashboard/ProjectsPanel";
 import { useProjects } from "@/components/v2/V2Frame";
-import AssessmentCard from "@/components/v2/projects/AssessmentCard";
 import AttachmentGallery from "@/components/v2/projects/AttachmentGallery";
 import NewWorkPackage from "@/components/v2/projects/NewWorkPackage";
 import PipelinePanel from "@/components/v2/projects/PipelinePanel";
-import { CapabilitiesPanel, ResearchFlowPanel } from "@/components/v2/projects/ResearchFlow";
+import { ResearchFlowPanel } from "@/components/v2/projects/ResearchFlow";
 import FinalDocumentPanel from "@/components/v2/projects/FinalDocument";
 import RefinementBar from "@/components/v2/projects/RefinementBar";
 import { GATE_STATUSES, STATUS_CLS, Stat, charterOf, dateLabel, priorityChip, projectText } from "@/components/v2/projects/overviewShared";
 import { api, httpStatusOf } from "@/lib/api";
 import { researchChatThreadId } from "@/lib/v2/researchChat";
-import { asInsights } from "@/lib/projectIntake";
 import { workPackage, type WorkPackage } from "@/lib/workPackages";
 import type { DecisionGate, GateStatus, Project, TaskRow } from "@/lib/types";
 import { V2 } from "@/lib/v2/routes";
@@ -220,7 +218,6 @@ export default function ProjectOverview({ id }: { id: string }) {
   const departments = Array.isArray(charterOf(project?.meta).departments)
     ? (charterOf(project?.meta).departments as unknown[]).filter((x): x is string => typeof x === "string") : [];
   const text = (key: string) => projectText(project?.meta, key);
-  const insights = asInsights(project?.meta?.insights);
   const packages: WorkPackage[] = (tasks ?? []).map(workPackage);
   const priority = priorityChip(text("priority"));
   /**
@@ -268,9 +265,6 @@ export default function ProjectOverview({ id }: { id: string }) {
 
           <PipelinePanel projectId={id} workPackageCount={tasks === null ? null : tasks.length} onChanged={reloadAfterPipeline} />
 
-          <FinalDocumentPanel projectId={id} refreshKey={finalDocKey} />
-
-          <CapabilitiesPanel projectId={id} refreshKey={finalDocKey} />
 
           <section className="rounded-[20px] border border-[#EDEDF0] bg-white p-5">
             <h2 className="text-lg font-semibold text-[#101D37]">Upcoming</h2>
@@ -350,11 +344,12 @@ export default function ProjectOverview({ id }: { id: string }) {
             </table>}{researchError && <p role="alert" className="mt-3 text-sm text-[#B42318]">{researchError}</p>}
           </section>
 
+          <FinalDocumentPanel projectId={id} refreshKey={finalDocKey} />
+
           <AttachmentGallery projectId={id} />
           <section className="rounded-[20px] border border-[#EDEDF0] bg-white p-5"><h2 className="text-lg font-semibold text-[#101D37]">Project charter</h2><dl className="mt-4 grid gap-4 sm:grid-cols-2">
             {[ ["Project type", text("type")], ["Sponsor", text("sponsor")], ["Governance", text("governance")], ["Target completion", text("target")], ["Departments", departments.join(", ")], ["Deliverable", text("deliverable")], ["In scope", text("in_scope")], ["Out of scope", text("out_scope")] ].filter(([, value]) => value).map(([label, value]) => <div key={label}><dt className="text-xs font-medium text-[#667085]">{label}</dt><dd className="mt-1 whitespace-pre-line text-sm text-[#344054]">{value}</dd></div>)}
           </dl></section>
-          {insights && <AssessmentCard insights={insights} />}
         </>}
         <RefinementBar projectId={id} onApplied={reloadTasks} />
       </main>
