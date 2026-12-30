@@ -60,6 +60,9 @@ export default function ChatPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [steps, setSteps] = useState<string[] | null>(null);       // live steps while a question is answered
+  // Follow-up question chips offered after an answer (1-2). Empty when the server sent none
+  // and the suggestions endpoint had none either — never an error, just no chips.
+  const [followUps, setFollowUps] = useState<string[]>([]);
   const [scope, setScope] = useState<EvidenceScope>("both");
   const [panel, setPanel] = useState<string | undefined>(undefined); // seeded from the project's stored settings
   const listRef = useRef<HTMLDivElement>(null);
@@ -91,11 +94,21 @@ export default function ChatPage() {
 
   const ask = async (question: string, s: EvidenceScope) => {
     const key = `${Date.now()}`;
+    setFollowUps([]);
     setTurns((t) => [...t, { kind: "question", id: `q${key}`, text: question }]);
     setSteps([]);
     try {
       const result = await runAsk(chatId, question, s, setSteps);
       setTurns((t) => [...t, { kind: "answer", id: result.message_id ?? `a${key}`, result }]);
+      // Follow-up chips: inline on the answer when the server sent them, otherwise the
+      // suggestions endpoint. Either failing means no chips — the answer already stands.
+      const inline = (result.suggestions ?? []).map((q) => q.trim()).filter(Boolean).slice(0, 2);
+      if (inline.length > 0) setFollowUps(inline);
+      else if (typeof api.suggestions === "function") {
+        void api.suggestions(projectId, { thread_id: chatId, question, answer: result.content })
+          .then((qs) => setFollowUps(qs.slice(0, 2)))
+          .catch(() => setFollowUps([]));
+      }
     } catch (e) {
       setTurns((t) => [...t, { kind: "error", id: `e${key}`, question, text: e instanceof Error ? e.message : "The question could not be answered." }]);
     } finally {
@@ -264,7 +277,7 @@ export default function ChatPage() {
   useEffect(() => {
     const el = listRef.current;
     el?.scrollTo?.({ top: el.scrollHeight, behavior: "smooth" });   // keep the newest message in view
-  }, [turns.length, steps?.length, runStatus, runSteps.length]);
+  }, [turns.length, steps?.length, runStatus, runSteps.length, followUps.length]);
 
   const title = turns.find((t) => t.kind === "question")?.text ?? threadTitle ?? "New chat";
   const runFirst = run ? runBeforeAsk(run, firstAskAt) : true;
@@ -344,6 +357,17 @@ export default function ChatPage() {
                     : t.kind === "note" ? <Bubble key={t.id}>{t.text}</Bubble>
                       : <AnswerError key={t.id} message={t.text} onRetry={() => void ask(t.question, scope)} />)}
               {runTurn && !runFirst && runTurn}
+              {steps == null && followUps.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2" aria-label="Suggested follow-up questions">
+                  <span className="text-xs font-medium text-body">Next, you could ask:</span>
+                  {followUps.map((q) => (
+                    <button key={q} type="button" onClick={() => void ask(q, scope)}
+                      className="rounded-full border border-[#D0D5DD] bg-white px-3 py-1.5 text-left text-sm text-[#101D37] hover:border-blue hover:text-blue">
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              )}
               {steps != null && (
                 <div className="self-start rounded-xl border border-[#EDEDF0] bg-[#FAFAFA] px-2.5 py-2" role="status">
                   <p className="text-xs font-medium text-[#101D37]">Working on it…</p>

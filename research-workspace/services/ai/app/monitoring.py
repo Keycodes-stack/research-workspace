@@ -14,6 +14,7 @@ from uuid import UUID
 from .categories import classify_source
 from .config import get_settings
 from .queries import deterministic_queries_with_angles
+from .research_settings import project_research_settings
 from .relevance import normalize_title, rerank_by_similarity
 from .retrieval.pipeline import search_papers_multi
 
@@ -129,8 +130,10 @@ async def check_project(pool, embedder, project_id: UUID, llms=None) -> dict:
     angled = deterministic_queries_with_angles(topic)
     queries = [q for _angle, q in angled]
     angles = [angle for angle, _q in angled]
+    research = await project_research_settings(pool, project_id)
     found = await search_papers_multi(queries, contact_email=cfg.contact_email, limit=50,
-                                      angles=angles)
+                                      angles=angles, providers=research.get("providers"),
+                                      categories=research.get("categories"))
     papers, _reranked = await rerank_by_similarity(embedder, topic, found.papers)
     known = await pool.fetch("SELECT doi, title FROM sources WHERE project_id=$1", project_id)
     known_dois = {r["doi"] for r in known if r["doi"]}

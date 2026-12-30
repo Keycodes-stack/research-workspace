@@ -1,5 +1,5 @@
 import type {
-  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, ResearchSettings, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, DiscoveredPaper, DiscoverStandaloneResult, IngestSelectedResult, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole, CanvasData, CanvasProposal, CanvasRecommendations, CanvasTrigger, MonitoringDashboard, MonitoringOverview, DecisionReport,
+  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, ResearchSettings, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, DiscoveredPaper, DiscoverStandaloneResult, IngestSelectedResult, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole, CanvasData, CanvasProposal, CanvasRecommendations, CanvasTrigger, MonitoringDashboard, MonitoringOverview, DecisionReport, PipelineRunResult, PipelineStatus, TemplateWorkPackagesResult,
 } from "./types";
 import type { IntakeResponse, ProjectDraft, ProjectInsights } from "./projectIntake";
 
@@ -340,6 +340,17 @@ export const api = {
   /** Add one work package to a project (its code, research task, Workspace document and evidence research). */
   createWorkPackage: (pid: string, body: { title: string; brief?: string; lead?: string; due?: string }) =>
     call<{ id: string; code: string; title: string }>(`/projects/${pid}/work-packages`, json(body)),
+  /** Add the standard 6 feasibility work packages that are not on the project yet. Safe to repeat:
+      ones already there are reported as existing, never duplicated. */
+  addTemplateWorkPackages: (pid: string) =>
+    call<TemplateWorkPackagesResult>(`/projects/${pid}/work-packages/template`, { method: "POST" }),
+  /** Start the full research pipeline: every work package runs in turn, then a synthesis step.
+      Returns 202 with the run and its steps; poll pipelineStatus for progress. */
+  pipelineRun: (pid: string) =>
+    call<PipelineRunResult>(`/projects/${pid}/pipeline/run`, { method: "POST" }),
+  /** The latest full-research run (null when none has run yet) and every work package's step. */
+  pipelineStatus: (pid: string) =>
+    call<PipelineStatus>(`/projects/${pid}/pipeline/status`),
   /** Ask the AI to suggest work packages for this project from its charter and sources. Writes nothing. */
   suggestWorkPackages: (pid: string) =>
     call<{ suggestions: { title: string; brief: string }[]; reply: string; model: string }>(
@@ -374,12 +385,42 @@ export const api = {
   signalStatus: (pid: string, sid: string, status: "read" | "dismissed" | "unread") =>
     call<{ signal: unknown }>(`/projects/${pid}/monitoring/signals/${sid}`,
       { method: "PATCH", body: JSON.stringify({ status }) }),
+  /** The decision report, with the final judge document when the pipeline synthesis wrote one
+      (it may ride on the report itself or beside it, depending on the server version). */
   decision: (pid: string) =>
-    call<{ report: DecisionReport | null; limitations_note: string }>(`/projects/${pid}/decision`),
+    call<{ report: DecisionReport | null; limitations_note: string; final_document?: DecisionReport["final_document"] }>(`/projects/${pid}/decision`),
   decisionGenerate: (pid: string) =>
-    call<{ report: DecisionReport; limitations_note: string }>(`/projects/${pid}/decision/generate`, { method: "POST" }),
+    call<{ report: DecisionReport; limitations_note: string; final_document?: DecisionReport["final_document"] }>(`/projects/${pid}/decision/generate`, { method: "POST" }),
   decisionApprove: (pid: string, rid: string) =>
-    call<{ report: DecisionReport; limitations_note: string }>(`/projects/${pid}/decision/${rid}/approve`, { method: "POST" }),
+    call<{ report: DecisionReport; limitations_note: string; final_document?: DecisionReport["final_document"] }>(`/projects/${pid}/decision/${rid}/approve`, { method: "POST" }),
+  /** Update part of a project's research settings (only the fields sent change). Used for the
+      source category/provider selection; the returned settings are what the server stored. */
+  updateResearchSettings: (pid: string, body: Partial<ResearchSettings>) =>
+    call<{ id: string; research_settings: ResearchSettings }>(
+      `/projects/${pid}/research-settings`, { method: "PUT", body: JSON.stringify(body) }),
+  /** Follow-up questions to offer after an answer. Best-effort: any failure or unexpected shape
+      returns an empty list, so the chat simply shows no chips and never an error. */
+  suggestions: async (pid: string, body: { thread_id?: string; question: string; answer?: string }): Promise<string[]> => {
+    try {
+      const raw = await call<unknown>(`/projects/${pid}/suggestions`,
+        json({ question: body.question.slice(0, 4000), answer: (body.answer ?? "").slice(0, 19000) }));
+      const list = Array.isArray(raw) ? raw
+        : raw && typeof raw === "object"
+          ? ((raw as { suggestions?: unknown; questions?: unknown }).suggestions
+            ?? (raw as { questions?: unknown }).questions)
+          : null;
+      if (!Array.isArray(list)) return [];
+      return list
+        .map((s) => (typeof s === "string" ? s : s && typeof s === "object"
+          ? String((s as { question?: unknown; text?: unknown }).question ?? (s as { text?: unknown }).text ?? "")
+          : ""))
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 2);
+    } catch {
+      return [];
+    }
+  },
   /** The references block as rich text, for the Workspace's "Insert references" action. */
   taskReferences: (tid: string) => call<{ heading: string; doc: unknown }>(`/tasks/${tid}/evidence/references`),
   /** The gate report for a work package: research, evidence, sources, measurements and audit trail. */

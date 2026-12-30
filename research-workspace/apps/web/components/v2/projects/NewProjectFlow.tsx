@@ -38,6 +38,16 @@ import { V2, projectHref } from "@/lib/v2/routes";
 type ChatMessage = { from: "ai" | "user"; text: string };
 const DEPARTMENTS = SPEC_OPTIONS.departments;
 const REG_CONTROLS = ["Independent acceptance", "Evidence traceability", "Record decisions and changes"];
+/** The standard 6 feasibility work packages (the same set the project page template adds).
+    Names and expected outputs are filled in; owners and dates stay for the user to set. */
+const STANDARD_WORKSTREAMS: { name: string; output: string }[] = [
+  { name: "Literature & Technology Research", output: "Evidence summary of the published research and technology options." },
+  { name: "Technical Feasibility", output: "Assessment of whether the technology works under the required conditions." },
+  { name: "Manufacturing Feasibility", output: "Assessment of how it can be made, at what scale and quality." },
+  { name: "Commercial & Economic Analysis", output: "Costs, market and economic case for going ahead." },
+  { name: "Risk & Compliance Assessment", output: "Key risks, standards and compliance requirements, with mitigations." },
+  { name: "Decision & Monitoring", output: "Go / no-go recommendation and the signals to keep watching." },
+];
 const inputClass = "w-full rounded-[10px] border border-[#EDEDF0] bg-white px-3 py-2.5 text-sm text-[#101D37] outline-none transition focus:border-blue focus:ring-2 focus:ring-blue/10";
 const labelClass = "mb-1.5 block text-sm font-medium text-[#344054]";
 
@@ -343,6 +353,16 @@ export default function NewProjectFlow() {
     setDraft((old) => ({ ...old, [key]: value }));
     setSuggested((old) => old.filter((k) => k !== key));
   };
+  /** Fill in the standard 6 feasibility workstreams. Workstreams already named are kept exactly
+      as they are; only the missing standard ones are added, and blank rows make way for them. */
+  const useStandardWorkstreams = () => {
+    const named = draft.workstreams.filter((w) => w.name.trim());
+    const have = new Set(named.map((w) => w.name.trim().toLowerCase()));
+    const added = STANDARD_WORKSTREAMS
+      .filter((s) => !have.has(s.name.toLowerCase()))
+      .map((s) => ({ name: s.name, department: "", team: "", output: s.output, owner: "", reviewer: "", start: "", due: "", dependencies: "" }));
+    update("workstreams", [...named, ...added].slice(0, ROW_LIMITS.workstreams.max));
+  };
   const editWithAi = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault(); const form = new FormData(e.currentTarget); const text = String(form.get("change") ?? "").trim(); if (!text) return;
     const next = [...messages, { from: "user" as const, text }]; setMessages(next); e.currentTarget.reset();
@@ -631,7 +651,7 @@ export default function NewProjectFlow() {
     </div>;
     if (at === 2) return <div className="flex flex-col gap-6">
       <div className="grid gap-4 md:grid-cols-2"><Field label="Research mode"><p className="py-2.5 text-sm text-[#101D37]">Open discovery · searches scholarly sources</p></Field>{selectField("approach", "Delivery approach", SPEC_OPTIONS.approach)}{selectField("reporting", "Reporting frequency", SPEC_OPTIONS.reporting)}{field("budget", "Indicative budget", false, "number")}{selectField("currency", "Currency", SPEC_OPTIONS.currency)}{field("resources", "Resource assumptions", true)}</div>
-      <div className="rounded-[14px] border border-[#EDEDF0] p-4"><div className="mb-3 flex items-center justify-between"><div><h3 className="font-semibold text-[#101D37]">Workstreams</h3><p className="text-xs text-[#667085]">Each workstream becomes a draft research package.</p></div><button type="button" onClick={() => update("workstreams", [...draft.workstreams, { name: "", department: "", team: "", output: "", owner: "", reviewer: "", start: "", due: "", dependencies: "" }])} className="rounded-lg border border-[#EDEDF0] px-3 py-2 text-sm font-medium">+ Add workstream</button></div>
+      <div className="rounded-[14px] border border-[#EDEDF0] p-4"><div className="mb-3 flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-semibold text-[#101D37]">Workstreams</h3><p className="text-xs text-[#667085]">Each workstream becomes a draft research package. The standard 6 cover a feasibility study end to end — edit or remove any of them.</p></div><div className="flex flex-wrap gap-2"><button type="button" onClick={useStandardWorkstreams} className="rounded-lg border border-[#EDEDF0] px-3 py-2 text-sm font-medium">Use standard 6 work packages</button><button type="button" onClick={() => update("workstreams", [...draft.workstreams, { name: "", department: "", team: "", output: "", owner: "", reviewer: "", start: "", due: "", dependencies: "" }])} className="rounded-lg border border-[#EDEDF0] px-3 py-2 text-sm font-medium">+ Add workstream</button></div></div>
         {draft.workstreams.map((w, i) => <div key={i} className="mb-4 grid gap-3 border-t border-[#EDEDF0] pt-4 md:grid-cols-2">{(["name", "department", "team", "output", "owner", "reviewer", "start", "due", "dependencies"] as const).map((k) => { const label = k === "name" ? `Workstream ${i + 1}` : `Workstream ${i + 1} ${k === "start" ? "start date" : k === "due" ? "due date" : k}`; return <Field key={k} label={label} suggested={aiTagged("workstreams") && !isBlankValue(w[k])} required={k === "name" || k === "owner" || k === "output"}>{k === "team"
   ? <ChoiceInput label={label} value={w[k]} options={draft.teams} addLabel="+ Add new team…"
       onChange={(v) => update("workstreams", draft.workstreams.map((x, j) => j === i ? { ...x, team: v } : x))}

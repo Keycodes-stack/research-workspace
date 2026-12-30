@@ -41,8 +41,11 @@ from .orchestration.schema import ContextChunk
 from .orchestration.prompts import fit_to_budget
 from .verification.verifier import VerifyConfig
 from .relevance import normalize_title, rerank_by_similarity
-from .retrieval.pipeline import REQUEST_WORDS, _WORD, search_papers, search_papers_multi, search_query
+from .retrieval.pipeline import (
+    REQUEST_WORDS, _WORD, normalize_providers, search_papers, search_papers_multi, search_query,
+)
 from .queries import generate_queries
+from .suggestions import deterministic_suggestions
 import re
 
 log = logging.getLogger(__name__)
@@ -1366,6 +1369,30 @@ def topic_context(question: str, project_name: str | None, previous_questions: l
 _PROGRESS: dict[str, tuple[float, list[str], dict | None]] = {}
 PROGRESS_TTL_S = 600
 
+# The seven labelled stages every work-package run goes through (diagram flow).
+STAGE_LABELS = {
+    1: "Research Topic",
+    2: "Generate multiple targeted queries",
+    3: "API calls",
+    4: "Document collection",
+    5: "Document processing",
+    6: "AI analysis",
+    7: "Evidence storage",
+}
+_PROVIDER_LABELS = {"openalex": "OpenAlex", "europepmc": "Europe PMC", "crossref": "Crossref",
+                    "semantic_scholar": "Semantic Scholar", "unpaywall": "Unpaywall"}
+
+
+def stage_message(stage: int, detail: str = "") -> str:
+    """One progress line in the seven-stage flow, e.g. 'Step 3/7 API calls: OpenAlex, Crossref'."""
+    label = STAGE_LABELS[stage]
+    return f"Step {stage}/7 {label}: {detail}" if detail else f"Step {stage}/7 {label}"
+
+
+def progress_steps(key) -> list[str]:
+    """The live progress lines stored for a task/thread (copy; empty when none/expired)."""
+    return list(_PROGRESS.get(str(key), (0, [], None))[1])
+
 
 def progress(thread_id, text: str | None = None, *, reset: bool = False, counts: dict | None = None) -> None:
     now = time.monotonic()
@@ -1410,12 +1437,19 @@ ONLINE_TOP_N = 10                  # papers stored per online search, in the sea
 ONLINE_SEARCH_LIMIT = 50           # results requested, so 10 remain after skipping papers the project already has
 
 
-def top_by_api_relevance(papers: list, known_dois: set, known_titles: set, n: int = ONLINE_TOP_N) -> list:
+CATEGORY_BONUS = 0.02   # light ordering weight for a work package's preferred source categories
+
+
+def top_by_api_relevance(papers: list, known_dois: set, known_titles: set, n: int = ONLINE_TOP_N,
+                         preferred_categories: list[str] | None = None) -> list:
     """The first n usable papers in relevance order (embedding similarity after rerank_by_similarity, else the
     APIs' own order): not already in the project, and with a PDF or an abstract to read. known_titles must
-    already be normalize_title()d."""
+    already be normalize_title()d. Papers in a preferred category (the work package's angles) get a small
+    ordering bonus only: the relevance filter has already run, so no paper is kept or dropped by this."""
+    preferred = set(preferred_categories or [])
+    bonus = lambda p: CATEGORY_BONUS if getattr(p, "category", None) in preferred else 0.0
     out = []
-    for p in sorted(papers, key=lambda p: -p.relevance):      # stable: ties keep the APIs' order
+    for p in sorted(papers, key=lambda p: -(p.relevance + bonus(p))):  # stable: ties keep the APIs' order
         title = normalize_title(p.title)
         if (p.doi and p.doi in known_dois) or (title and title in known_titles) or not (p.pdf_url or p.abstract):
             continue
@@ -1426,18 +1460,31 @@ def top_by_api_relevance(papers: list, known_dois: set, known_titles: set, n: in
 
 
 async def search_and_store(pool, s3, embedder, tokenizer, cfg, project_id, thread_id, search_text: str,
-                           reuse_known: bool = False, llm=None, queries: list[str] | None = None):
+                           reuse_known: bool = False, llm=None, queries: list[str] | None = None,
+                           preferred_categories: list[str] | None = None,
+                           providers: list[str] | None = None,
+                           categories: list[str] | None = None):
     """Search the paper APIs with several targeted queries, then store the top papers the project does
     not have yet, with full text (PDF when open access, else the abstract) and embeddings. Reports each
     step, including the queries used, as live progress."""
     t_search = time.monotonic()
-    queries = queries or await generate_queries(search_text, llm=llm)
-    progress(thread_id, "Searching with targeted queries: " + " | ".join(queries))
+    if not queries:
+        queries = await generate_queries(search_text, llm=llm)
+        progress(thread_id, stage_message(2, " | ".join(queries)))
+    provider_names = ", ".join(_PROVIDER_LABELS[name] for name in
+                               ("openalex", "europepmc", "crossref", "semantic_scholar", "unpaywall")
+                               if name in normalize_providers(providers))
+    progress(thread_id, stage_message(
+        3, f"{provider_names or 'no provider selected'} — {len(queries)} targeted "
+           f"{'query' if len(queries) == 1 else 'queries'}"))
     known = await pool.fetch(
         """SELECT s.id, s.doi, s.title, s.fulltext::text AS fulltext,
                   (SELECT count(*) FROM chunks c WHERE c.source_id = s.id) AS n
            FROM sources s WHERE s.project_id=$1""", project_id)
-    found = await search_papers_multi(queries, contact_email=cfg.contact_email, limit=ONLINE_SEARCH_LIMIT)
+    # Only the project's selected providers search, and only its selected categories are kept
+    # (None = the defaults: every search provider, every category).
+    found = await search_papers_multi(queries, contact_email=cfg.contact_email, limit=ONLINE_SEARCH_LIMIT,
+                                      providers=providers, categories=categories)
     # Keyword relevance alone returns unrelated fields; keep only papers whose title+abstract
     # actually match this search (falls back to the API order if embedding fails).
     papers, reranked = await rerank_by_similarity(embedder, search_text, found.papers)
@@ -1447,7 +1494,7 @@ async def search_and_store(pool, s3, embedder, tokenizer, cfg, project_id, threa
         by_doi = {r["doi"]: r for r in known if r["doi"]}
         by_title = {normalize_title(r["title"]): r for r in known if r["title"]}
         picked = []
-        for p in top_by_api_relevance(papers, set(), set()):
+        for p in top_by_api_relevance(papers, set(), set(), preferred_categories=preferred_categories):
             row = by_doi.get(p.doi) if p.doi else None
             row = row or by_title.get(normalize_title(p.title))
             if row and row["n"]:
@@ -1456,11 +1503,13 @@ async def search_and_store(pool, s3, embedder, tokenizer, cfg, project_id, threa
                 picked.append(p)
     else:
         picked = top_by_api_relevance(papers, {r["doi"] for r in known if r["doi"]},
-                                      {normalize_title(r["title"]) for r in known if r["title"]})
-    progress(thread_id, f"Found {found.stats.get('found', len(found.papers))} papers"
-                        f"{f', {len(papers)} relevant to this search' if reranked else ''}. Downloading and reading "
-                        f"the top {len(picked)} new ones by relevance (full text when open access)...",
-             counts={"papers_done": 0, "papers_total": len(picked)})
+                                      {normalize_title(r["title"]) for r in known if r["title"]},
+                                      preferred_categories=preferred_categories)
+    progress(thread_id, stage_message(
+        4, f"{found.stats.get('found', len(found.papers))} papers found"
+           f"{f', {len(papers)} relevant to this search' if reranked else ''}; collecting "
+           f"the top {len(picked)} new ones by relevance (full text when open access)..."),
+        counts={"papers_done": 0, "papers_total": len(picked)})
     titles = {p.doi: p.title for p in picked}
     done = []
 
@@ -1468,9 +1517,10 @@ async def search_and_store(pool, s3, embedder, tokenizer, cfg, project_id, threa
         if kind == "ingested":
             done.append(d)
             what = "full text" if d.get("fulltext") == "full_text" else "abstract"
-            progress(thread_id, f"Stored {len(done)} of {len(picked)}: {(titles.get(d.get('doi')) or 'paper')[:90]} "
-                                f"({what}, {d.get('chunks', 0)} passages)",
-                     counts={"papers_done": len(done), "papers_total": len(picked)})
+            progress(thread_id, stage_message(
+                5, f"processed {len(done)} of {len(picked)}: {(titles.get(d.get('doi')) or 'paper')[:90]} "
+                   f"({what}, {d.get('chunks', 0)} passages)"),
+                counts={"papers_done": len(done), "papers_total": len(picked)})
 
     async with make_client(cfg.contact_email) as client:
         results = await build_session_sources(
@@ -1702,8 +1752,11 @@ async def ask(
         async def online_job():
             """(stored papers, stats); a failure while saving papers is reported, not raised."""
             try:
+                settings = await project_research_settings(pool, th["project_id"])
                 results, _picked, _found, stats = await search_and_store(
-                    pool, s3, embedder, tokenizer, cfg, th["project_id"], thread_id, search_text, reuse_known=True)
+                    pool, s3, embedder, tokenizer, cfg, th["project_id"], thread_id, search_text,
+                    reuse_known=True, providers=settings.get("providers"),
+                    categories=settings.get("categories"))
                 return results, stats
             except Exception as e:
                 log.exception("online research failed")
@@ -1854,6 +1907,8 @@ async def ask(
         "statement": result.statement,
         "differences": result.differences,
         "related": [str(c) for c in related],
+        "suggestions": deterministic_suggestions(
+            body.question, [c.text for c in result.claims], content),
         "chunks": await _chunk_meta(pool, result, extra_ids=related),
         # Measured, so the UI shows real numbers: passages read and seconds spent per step.
         "timings": {"retrieve_s": round(t_retrieved - t0, 1), "models_s": round(t_models - t_retrieved, 1),

@@ -27,11 +27,13 @@ from .measurements import measurements_for
 from .orchestration.engine import CrossCheckFailed, run_dual
 from .orchestration.prompts import fit_to_budget
 from .orchestration.schema import ContextChunk
-from .routes_tasks import MAX_PASSAGES_PER_SOURCE, _cross_check_note, progress, reading_order, search_and_store
+from .routes_tasks import (
+    MAX_PASSAGES_PER_SOURCE, _cross_check_note, progress, reading_order, search_and_store, stage_message,
+)
 from .verification.verifier import VerifyConfig
 from .word_export import validate_rich_document, validate_sfdt
 from .finding_fields import extract_finding_fields
-from .queries import generate_queries
+from .queries import generate_queries, preferred_categories, wp_angles
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["evidence"])
@@ -121,9 +123,12 @@ def search_text(project: dict, wp: dict) -> str:
 
 # ---- scheduling -----------------------------------------------------------------------------------------------
 
-async def schedule_runs(pool, project_id: UUID, task_ids: list[UUID], requested_by: UUID | None) -> list[UUID]:
+async def schedule_runs(pool, project_id: UUID, task_ids: list[UUID], requested_by: UUID | None,
+                        prior_context: str | None = None) -> list[UUID]:
     """Mark the work packages as queued and start each research run in the background. A run already in progress
-    is left alone."""
+    is left alone (so prior_context cannot be injected into a run someone already started by hand).
+    prior_context is findings from earlier work packages in a pipeline run; a single-package run
+    passes None and behaves exactly as before."""
     queued = []
     for tid in task_ids:
         row = await pool.fetchrow(
@@ -138,7 +143,7 @@ async def schedule_runs(pool, project_id: UUID, task_ids: list[UUID], requested_
         if row is None:
             continue
         queued.append(tid)
-        job = asyncio.create_task(_run_guarded(tid, requested_by))
+        job = asyncio.create_task(_run_guarded(tid, requested_by, prior_context))
         _background[tid] = job
         job.add_done_callback(partial(_forget_job, tid))
     return queued
@@ -171,14 +176,15 @@ RUN_TIMEOUT_ERROR = "The research timed out. Run it again."
 RUN_CANCELLED_ERROR = "The research was cancelled."
 
 
-async def _run_with_retries(task_id: UUID, requested_by: UUID | None, pool) -> None:
+async def _run_with_retries(task_id: UUID, requested_by: UUID | None, pool,
+                            prior_context: str | None = None) -> None:
     """Run the research, retrying automatically when the models are busy. Only after every attempt fails is the work
     package marked failed, with a plain reason."""
     last: Exception | None = None
     for attempt in range(len(RETRY_PAUSES_S) + 1):
         try:
             async with _limit():                       # the slot is held only while a run is actually working
-                await run_evidence(task_id, requested_by)
+                await run_evidence(task_id, requested_by, prior_context)
             return
         except CrossCheckFailed as exc:
             last = exc
@@ -194,14 +200,16 @@ async def _run_with_retries(task_id: UUID, requested_by: UUID | None, pool) -> N
             await _finish(pool, task_id, "failed", error=message)
             return
         if attempt < len(RETRY_PAUSES_S):
-            progress(task_id, f"The models are busy. Trying again in {RETRY_PAUSES_S[attempt]} seconds...")
+            progress(task_id, stage_message(
+                6, f"the models are busy; trying again in {RETRY_PAUSES_S[attempt]} seconds..."))
             await asyncio.sleep(RETRY_PAUSES_S[attempt])
     reason = _cross_check_note(str(last)) if last else "The research did not finish."
     await _finish(pool, task_id, "failed", error=f"{reason} It was tried {len(RETRY_PAUSES_S) + 1} times. "
                                                   "Press Retry to start it again.")
 
 
-async def _run_guarded(task_id: UUID, requested_by: UUID | None) -> None:
+async def _run_guarded(task_id: UUID, requested_by: UUID | None,
+                       prior_context: str | None = None) -> None:
     """Run the research inside one overall deadline (RUN_TIMEOUT_S, retries and their pauses included). A run that
     stalls past it is marked failed with a plain reason, so a row is never left stuck in 'running' — the
     start-up sweep covers runs interrupted by a restart instead. The semaphore slot is released by the
@@ -209,7 +217,7 @@ async def _run_guarded(task_id: UUID, requested_by: UUID | None) -> None:
     cancellation is not caught here: it must keep propagating, and the cancel endpoint marks the row."""
     pool = await get_pool()
     try:
-        await asyncio.wait_for(_run_with_retries(task_id, requested_by, pool), RUN_TIMEOUT_S)
+        await asyncio.wait_for(_run_with_retries(task_id, requested_by, pool, prior_context), RUN_TIMEOUT_S)
     except asyncio.TimeoutError:
         log.warning("evidence run for task %s timed out after %ss", task_id, RUN_TIMEOUT_S)
         await _finish(pool, task_id, "failed", error=RUN_TIMEOUT_ERROR)
@@ -386,7 +394,8 @@ async def _existing_source_ids(pool, project_id: UUID, source_ids: list) -> list
     return list(dict.fromkeys([*source_ids, *[r["id"] for r in rows]]))
 
 
-async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
+async def run_evidence(task_id: UUID, requested_by: UUID | None,
+                       prior_context: str | None = None) -> None:
     pool = await get_pool()
     cfg = get_settings()
     row = await _research_row(pool, task_id)
@@ -395,8 +404,13 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
     project_id = row["project_id"]
     project, wp = dict(row), dict(row)
     question = build_question(project, wp)
+    if prior_context and prior_context.strip():
+        # Sequential pipeline: this package builds on what the earlier packages found.
+        question += ("\nPrior work package findings (from earlier packages in this pipeline; "
+                     "build on them, do not repeat them):\n" + prior_context.strip()[:3000])
     await pool.execute("UPDATE evidence_runs SET status='running', question=$2 WHERE task_id=$1", task_id, question)
-    progress(task_id, "Reading the project and the work package...", reset=True)
+    progress(task_id, stage_message(1, f"{wp.get('title') or 'work package'} — {search_text(project, wp)[:160]}"),
+             reset=True)
     # The project's stored research settings (defaults when nothing is stored). The run's model labels come
     # from its panel; if the panel pair cannot be built and the global pair is used instead, the labels are
     # corrected to the global pair at step 3 below.
@@ -436,12 +450,20 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
     if row["mode"] != "closed_repository" and online:
         try:
             run_llms, _panel = await load_project_llms(pool, project_id)
-            queries = await generate_queries(search_text(project, wp), llm=run_llms[0] if run_llms else None)
+            # The work package's own angles focus its search (a commercial package searches cost,
+            # a risk package standards/risks); the queries are stored on the run as before.
+            angles = wp_angles(wp.get("title"))
+            progress(task_id, stage_message(2, f"angles: {', '.join(angles)}"))
+            queries = await generate_queries(search_text(project, wp),
+                                             llm=run_llms[0] if run_llms else None, angles=angles,
+                                             context=prior_context)
             await pool.execute("UPDATE evidence_runs SET queries=$2::jsonb WHERE task_id=$1",
                                task_id, json.dumps(queries))
             results, _picked, _found, _stats = await search_and_store(
                 pool, s3, embedder, tokenizer, cfg, project_id, task_id, search_text(project, wp),
-                reuse_known=True, queries=queries)
+                reuse_known=True, queries=queries,
+                preferred_categories=preferred_categories(angles),
+                providers=settings.get("providers"), categories=settings.get("categories"))
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -449,7 +471,8 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
             # already holds. Only a project with no stored text at all reaches the no-passage
             # complete path below.
             log.exception("online search failed for task %s; continuing with existing sources", task_id)
-            progress(task_id, "Online search failed. Continuing with the papers already in this project...")
+            progress(task_id, stage_message(
+                4, "online search failed; continuing with the papers already in this project..."))
             try:
                 source_ids = await _existing_source_ids(pool, project_id, source_ids)
             except Exception:
@@ -459,8 +482,16 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
             if not source_ids:
                 # Search found nothing relevant enough to store (relevance floor): answer
                 # from the papers the project already holds instead of reading nothing.
-                progress(task_id, "No new relevant papers found. Continuing with the papers already in this project...")
+                progress(task_id, stage_message(
+                    4, "no new relevant papers found; continuing with the papers already in this project..."))
                 source_ids = await _existing_source_ids(pool, project_id, source_ids)
+
+    if row["mode"] == "closed_repository" or not online:
+        progress(task_id, stage_message(2, "skipped — no online search for this work package"))
+        progress(task_id, stage_message(3, "skipped — no API calls"))
+        progress(task_id, stage_message(
+            4, f"{len(source_ids)} source(s) already in this project"))
+    progress(task_id, stage_message(5, f"selecting the best passages from {len(source_ids)} source(s)..."))
 
     # 2. Passages: the best passage of each source, in reading order, within the evidence token budget.
     # The query embed is one short encode; bound it generously so a wedged embedder fails the run
@@ -475,11 +506,13 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
             if h.intact()]
     best = max((h.similarity for h in hits), default=None)
     if best is None:
+        progress(task_id, stage_message(7, "0 findings — no passage matches this work package yet"))
         await _finish(pool, task_id, "complete", statement="No passage in the sources matches this work package yet.",
                       models=run_models)
         await _add_references(pool, task_id, [])
         return
     if best < cfg.similarity_threshold and cfg.similarity_gate == "strict":
+        progress(task_id, stage_message(7, "0 findings — no passage is close enough, so no model was asked"))
         await _finish(pool, task_id, "complete", models=run_models,
                       statement="No passage is close enough to the work package, so no model was asked.")
         return
@@ -498,13 +531,15 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
     #    project's stored panel, falling back to the global pair when the panel cannot be built — in which case
     #    the run's labels say which models actually ran.
     await check_budget(pool, project_id)
-    # The total is known now (the papers in context), but no per-paper done exists: the models read them all in
-    # one call, so papers_done stays null and Home shows no percent here rather than a faked one.
-    progress(task_id, f"Two models are reading {papers_read} papers...",
-             counts={"papers_done": None, "papers_total": papers_read})
     llms, panel_used = await load_project_llms(pool, project_id)
     if panel_used is None:
         run_models = configured_models()
+    # The total is known now (the papers in context), but no per-paper done exists: the models read them all in
+    # one call, so papers_done stays null and Home shows no percent here rather than a faked one.
+    progress(task_id, stage_message(
+        6, f"Model A ({run_models['model_a']['label']}) and Model B "
+           f"({run_models['model_b']['label']}) reading {papers_read} papers; Model A judges"),
+        counts={"papers_done": None, "papers_total": papers_read})
     meter = Meter(llms)
     a, b = meter.llms
     vcfg = VerifyConfig(cfg.fuzzy_threshold, cfg.min_quote_tokens, cfg.min_support, cfg.strict_numbers)
@@ -517,12 +552,12 @@ async def run_evidence(task_id: UUID, requested_by: UUID | None) -> None:
     await meter.record(pool, project_id, requested_by, "evidence")
 
     # 4. Evidence items: one per claim the judge kept, numbered per project.
-    progress(task_id, "Saving the evidence...")
     items = await _build_items(pool, result)
     # Nothing verified, but papers were read: keep the closest passages as pending items, so the library shows them.
     fallback = not items and bool(ordered)
     if fallback:
         items = fallback_items(_fallback_passages(ordered, meta))
+    progress(task_id, stage_message(7, f"{len(items)} finding(s)"))
     async with pool.acquire() as conn, conn.transaction():
         run_id = await conn.fetchval("SELECT id FROM evidence_runs WHERE task_id=$1", task_id)
         await store_items(conn, run_id, task_id, project_id, items)

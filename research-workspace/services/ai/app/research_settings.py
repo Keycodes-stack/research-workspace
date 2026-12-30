@@ -18,6 +18,15 @@ Shape:
         wired on this server) and are rejected here.
     reasoning: "balanced" | "deep" | "fast" (default "balanced") — stored and
         validated; no code consumes it yet, so it changes nothing at run time.
+    providers: string[] (default the four search providers) — which academic
+        providers the search pipeline may use: "openalex", "europepmc",
+        "crossref", "semantic_scholar" search for papers; "unpaywall" only
+        resolves open-access PDFs for papers already found, so it never
+        enables a search by itself. There is no Google Scholar provider:
+        it has no official free API and scraping it is not done here.
+    categories: string[] (default all five) — which source categories
+        (academic / standards / industry / manufacturer / commercial) the
+        search pipeline keeps. An empty list keeps none.
 """
 import json
 import logging
@@ -41,6 +50,13 @@ SCHOLARLY_REPO_IDS = frozenset({"r1", "r2", "r4", "r7"})
 DEFAULT_REPO_IDS = ["r1", "r2", "r3", "r4", "r5"]
 PANEL_IDS = ("oss-gemini", "gemini-qwen")
 REASONING_MODES = ("balanced", "deep", "fast")
+# Academic providers the search pipeline can use. The first four search; unpaywall
+# only resolves open-access PDFs. No Google Scholar: no official free API, no scraping.
+SEARCH_PROVIDER_IDS = ("openalex", "europepmc", "crossref", "semantic_scholar")
+PROVIDER_IDS = (*SEARCH_PROVIDER_IDS, "unpaywall")
+DEFAULT_PROVIDER_IDS = list(SEARCH_PROVIDER_IDS)
+CATEGORY_IDS = ("academic", "standards", "industry", "manufacturer", "commercial")
+DEFAULT_CATEGORY_IDS = list(CATEGORY_IDS)
 
 # panel id -> ((provider_a, model_a), (provider_b, model_b)), mirroring the
 # frontend MODEL_PANELS. Model A answers first; model B checks it.
@@ -53,7 +69,9 @@ PANELS: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
 def defaults() -> dict:
     """The settings a project with no stored value behaves as having."""
     return {"evidence_scope": "both", "repo_ids": list(DEFAULT_REPO_IDS),
-            "panel": "oss-gemini", "reasoning": "balanced"}
+            "panel": "oss-gemini", "reasoning": "balanced",
+            "providers": list(DEFAULT_PROVIDER_IDS),
+            "categories": list(DEFAULT_CATEGORY_IDS)}
 
 
 class ResearchSettings(BaseModel):
@@ -61,6 +79,8 @@ class ResearchSettings(BaseModel):
     repo_ids: list[str] = Field(default_factory=lambda: list(DEFAULT_REPO_IDS))
     panel: Literal["oss-gemini", "gemini-qwen"] = "oss-gemini"
     reasoning: Literal["balanced", "deep", "fast"] = "balanced"
+    providers: list[str] = Field(default_factory=lambda: list(DEFAULT_PROVIDER_IDS))
+    categories: list[str] = Field(default_factory=lambda: list(DEFAULT_CATEGORY_IDS))
 
     @field_validator("repo_ids")
     @classmethod
@@ -69,6 +89,22 @@ class ResearchSettings(BaseModel):
         if unknown:
             raise ValueError(f"unknown repository id(s): {', '.join(unknown)}")
         return list(dict.fromkeys(value))  # de-duplicated, order kept
+
+    @field_validator("providers")
+    @classmethod
+    def _known_providers(cls, value: list[str]) -> list[str]:
+        unknown = [r for r in value if r not in PROVIDER_IDS]
+        if unknown:
+            raise ValueError(f"unknown provider id(s): {', '.join(unknown)}")
+        return list(dict.fromkeys(value))
+
+    @field_validator("categories")
+    @classmethod
+    def _known_categories(cls, value: list[str]) -> list[str]:
+        unknown = [r for r in value if r not in CATEGORY_IDS]
+        if unknown:
+            raise ValueError(f"unknown category id(s): {', '.join(unknown)}")
+        return list(dict.fromkeys(value))
 
 
 def normalize_research_settings(raw) -> dict:
@@ -91,10 +127,17 @@ def normalize_research_settings(raw) -> dict:
 
 
 def scholarly_search_enabled(settings: dict) -> bool:
-    """True when at least one scholarly repository is active: the online search
-    (OpenAlex + Europe PMC) runs only then. r3/r6/r8 have no backend provider
-    and r5 is a drive entry, so none of them enables it."""
-    return bool(SCHOLARLY_REPO_IDS & set(settings.get("repo_ids") or []))
+    """True when the online search may run: at least one scholarly repository is
+    active AND at least one search provider is selected. r3/r6/r8 have no
+    backend provider and r5 is a drive entry, so none of them enables it;
+    unpaywall alone does not either (it resolves PDFs, it does not search).
+    Settings stored before providers existed have no key: all search providers."""
+    if not (SCHOLARLY_REPO_IDS & set(settings.get("repo_ids") or [])):
+        return False
+    providers = settings.get("providers")
+    if providers is None:
+        return True
+    return bool(set(SEARCH_PROVIDER_IDS) & set(providers))
 
 
 async def project_research_settings(pool, project_id: UUID) -> dict:

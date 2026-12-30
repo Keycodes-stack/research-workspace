@@ -30,7 +30,10 @@ def test_panels_mirror_the_frontend_available_panels_only():
 def test_settings_defaults_are_the_store_active_repos():
     # knowledge.ts: r1-r5 active, r6-r8 inactive.
     assert defaults() == {"evidence_scope": "both", "repo_ids": ["r1", "r2", "r3", "r4", "r5"],
-                          "panel": "oss-gemini", "reasoning": "balanced"}
+                          "panel": "oss-gemini", "reasoning": "balanced",
+                          "providers": ["openalex", "europepmc", "crossref", "semantic_scholar"],
+                          "categories": ["academic", "standards", "industry", "manufacturer",
+                                         "commercial"]}
     assert ResearchSettings().model_dump() == defaults()
 
 
@@ -102,7 +105,9 @@ def _settings(api, pid, user=USER_A):
 def test_create_with_settings_stores_them_outside_meta(api):
     body = {"name": "p", "mode": "open_discovery", "meta": {"lead": "Sara"},
             "research_settings": {"evidence_scope": "uploads", "panel": "gemini-qwen",
-                                  "repo_ids": ["r1", "r2"], "reasoning": "deep"}}
+                                  "repo_ids": ["r1", "r2"], "reasoning": "deep",
+                                  "providers": ["openalex", "crossref"],
+                                  "categories": ["academic", "standards"]}}
     r = api.post("/projects", headers=hdr(), json=body)
     assert r.status_code == 201, r.text
     assert r.json()["research_settings"] == body["research_settings"]

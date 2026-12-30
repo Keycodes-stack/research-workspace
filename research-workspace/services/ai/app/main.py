@@ -27,6 +27,8 @@ from .refine import router as refine_router
 from .routes_suggest import router as suggest_router
 from .routes_monitoring import router as monitoring_router
 from .monitoring import monitoring_loop
+from .pipeline_auto import router as pipeline_auto_router, sweep_pipelines
+from .suggestions import router as suggestions_router
 
 
 @asynccontextmanager
@@ -37,7 +39,9 @@ async def lifespan(app: FastAPI):
     except Exception:  # the endpoints report a clear 503 if it is truly unavailable
         pass
     try:  # research runs that were interrupted by a restart are marked failed, never left 'running'
-        await sweep_stale(await get_pool())
+        pool = await get_pool()
+        await sweep_stale(pool)
+        await sweep_pipelines(pool)  # same for an auto pipeline interrupted by the restart
     except Exception:
         pass
     monitor = asyncio.create_task(monitoring_loop(get_pool, get_embedder))
@@ -70,6 +74,8 @@ app.include_router(evidence_router)
 app.include_router(refine_router)
 app.include_router(suggest_router)
 app.include_router(monitoring_router)
+app.include_router(pipeline_auto_router)
+app.include_router(suggestions_router)
 
 
 @app.get("/health")

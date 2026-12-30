@@ -29,6 +29,11 @@ def _out(row) -> dict:
                 d[k] = json.loads(v)
             except ValueError:
                 pass
+    if "recommendation" in d:
+        # Decision report: the final judge document is always present as a key
+        # (null until a pipeline synthesis writes it).
+        d.setdefault("final_document", None)
+        d.setdefault("final_document_model", None)
     return d
 
 

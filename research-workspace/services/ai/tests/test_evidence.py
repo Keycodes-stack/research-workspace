@@ -41,9 +41,11 @@ def test_question_skips_empty_fields():
     assert q.splitlines() == ["Project: P", "Work package: W"]
 
 
-def test_search_text_is_short_and_starts_with_the_work_package():
+def test_search_text_is_short_and_starts_with_the_objective():
+    # Objective-first: generic WP titles otherwise dilute the topic (see search_text).
     text = search_text(PROJECT, WP)
-    assert text.startswith("Chassis research")
+    assert text.startswith("Cut chassis mass by 10%")
+    assert text.endswith("Chassis research")
     assert len(text) <= 300
     assert "  " not in text
 

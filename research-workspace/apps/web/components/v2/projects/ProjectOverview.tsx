@@ -9,6 +9,8 @@ import { useProjects } from "@/components/v2/V2Frame";
 import AssessmentCard from "@/components/v2/projects/AssessmentCard";
 import AttachmentGallery from "@/components/v2/projects/AttachmentGallery";
 import NewWorkPackage from "@/components/v2/projects/NewWorkPackage";
+import PipelinePanel from "@/components/v2/projects/PipelinePanel";
+import FinalDocumentPanel from "@/components/v2/projects/FinalDocument";
 import RefinementBar from "@/components/v2/projects/RefinementBar";
 import { GATE_STATUSES, STATUS_CLS, Stat, charterOf, dateLabel, priorityChip, projectText } from "@/components/v2/projects/overviewShared";
 import { api, httpStatusOf } from "@/lib/api";
@@ -135,6 +137,10 @@ export default function ProjectOverview({ id }: { id: string }) {
   const reloadTasks = () => {
     api.tasks(id).then(setTasks).catch((e) => setTasksError(e instanceof Error ? e.message : "Could not load work packages."));
   };
+  // Bumped when the pipeline changes the project (template added, run finished) so the final
+  // judge document section re-reads the decision report and appears once synthesis has run.
+  const [finalDocKey, setFinalDocKey] = useState(0);
+  const reloadAfterPipeline = () => { reloadTasks(); setFinalDocKey((k) => k + 1); };
 
   // AI-suggested work packages for this project. Suggestions are only listed here; nothing is
   // created until the user adds one (or all) — each Add calls the same createWorkPackage as the form.
@@ -256,6 +262,10 @@ export default function ProjectOverview({ id }: { id: string }) {
             <Stat value={signalCount === null ? "—" : String(signalCount)} label="Signals" />
             <Stat value={String(gates.length)} label="Decision Gates" />
           </section>
+
+          <PipelinePanel projectId={id} workPackageCount={tasks === null ? null : tasks.length} onChanged={reloadAfterPipeline} />
+
+          <FinalDocumentPanel projectId={id} refreshKey={finalDocKey} />
 
           <section className="rounded-[20px] border border-[#EDEDF0] bg-white p-5">
             <h2 className="text-lg font-semibold text-[#101D37]">Upcoming</h2>

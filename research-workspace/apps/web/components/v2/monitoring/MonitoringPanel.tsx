@@ -1,16 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { FinalDocumentView } from "@/components/v2/projects/FinalDocument";
 import { api } from "@/lib/api";
-import type { DecisionReport, MonitoringDashboard } from "@/lib/types";
+import type { DecisionReport, FinalDocument, MonitoringDashboard } from "@/lib/types";
 import { ANGLE_LABEL, AssessmentChips, AngleBars, HeatStrip, RadarChart, Timeline } from "./Radar";
 
 const CATEGORY_LABEL: Record<string, string> = {
   academic: "Academic", standards: "Standards", industry: "Industry",
   manufacturer: "Manufacturer", commercial: "Commercial",
-};
-const REC_LABEL: Record<string, string> = {
-  go: "Go", conditional_go: "Conditional Go", no_go: "No-Go",
 };
 
 const chip = "rounded-full bg-[#F2F4F7] px-2.5 py-0.5 text-xs font-medium text-[#344054]";
@@ -20,6 +18,7 @@ const card = "rounded-xl border border-[#E4E7EC] bg-white p-4";
 export default function MonitoringPanel({ id }: { id: string }) {
   const [data, setData] = useState<MonitoringDashboard | null>(null);
   const [report, setReport] = useState<DecisionReport | null>(null);
+  const [finalDocument, setFinalDocument] = useState<FinalDocument | string | null>(null);
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -28,7 +27,11 @@ export default function MonitoringPanel({ id }: { id: string }) {
   const load = useCallback(() => {
     api.monitoring(id).then((d) => { setData(d); setError(null); })
       .catch(() => setError("Could not load monitoring just now. Please try again."));
-    api.decision(id).then((d) => { setReport(d.report); setNote(d.limitations_note); }).catch(() => {});
+    api.decision(id).then((d) => {
+      setReport(d.report);
+      setFinalDocument(d.final_document ?? d.report?.final_document ?? null);
+      setNote(d.limitations_note);
+    }).catch(() => {});
   }, [id]);
   useEffect(() => { load(); }, [load]);
 
@@ -199,43 +202,36 @@ export default function MonitoringPanel({ id }: { id: string }) {
 
       <section className={card}>
         <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-base font-semibold text-[#101D37]">Decision report</h2>
-          {report && <span className={chip}>{REC_LABEL[report.recommendation]}</span>}
-          {report && <span className={chip}>{report.status === "approved" ? "Approved" : "Draft — needs human approval"}</span>}
+          <h2 className="text-base font-semibold text-[#101D37]">Final judge document</h2>
           <span className="flex-1" />
           <button type="button" className={btn} disabled={busy !== null}
             onClick={() => act("gen", async () => {
-              const d = await api.decisionGenerate(id); setReport(d.report); setNote(d.limitations_note);
+              const d = await api.decisionGenerate(id);
+              setReport(d.report);
+              setFinalDocument(d.final_document ?? d.report?.final_document ?? null);
+              setNote(d.limitations_note);
             })}>
             {busy === "gen" ? "Generating..." : "Generate from approved findings"}
           </button>
           {report && report.status === "draft" && (
             <button type="button" className={btn} disabled={busy !== null}
               onClick={() => act("approve", async () => {
-                const d = await api.decisionApprove(id, report.id); setReport(d.report);
+                const d = await api.decisionApprove(id, report.id);
+                setReport(d.report);
+                setFinalDocument(d.final_document ?? d.report?.final_document ?? finalDocument);
               })}>
-              Approve decision
+              Approve final document
             </button>
           )}
         </div>
         {report ? (
-          <>
-            <p className="mt-3 text-sm text-[#344054]">{report.summary}</p>
-            <h3 className="mt-4 text-sm font-semibold text-[#101D37]">Risk register</h3>
-            <ul className="mt-2 flex flex-col gap-2">
-              {report.risks.map((r, i) => (
-                <li key={i} className="text-sm text-[#344054]">
-                  <span className={chip}>{r.severity}</span> <strong>{r.risk}:</strong> {r.detail}
-                </li>
-              ))}
-            </ul>
-            <p className="mt-3 text-xs text-[#667085]">
-              Based on {report.evidence_ids.length} finding(s). {note}
-            </p>
-          </>
+          <div className="mt-3">
+            <FinalDocumentView projectId={id} report={report} finalDocument={finalDocument} limitationsNote={note} />
+          </div>
         ) : (
           <p className="mt-3 text-sm text-[#667085]">
-            No decision report yet. Generate one from the project findings; a human must approve it before it is final.
+            No final document yet. It appears here when the full research finishes its synthesis
+            step, or generate one from the project findings; a human must approve it before it is final.
           </p>
         )}
       </section>

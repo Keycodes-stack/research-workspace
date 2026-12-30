@@ -74,11 +74,26 @@ export type MonitoringOverview = {
   radar?: Record<string, ProjectRadar>;
   gates?: Record<string, DecisionGateInfo>;
 };
+/** The final judge document: the closing feasibility write-up the pipeline leaves behind.
+    Every field is optional — the view renders what arrived and falls back to the report
+    summary for the rest, never inventing a section. */
+export interface FinalDocument {
+  title?: string | null;
+  feasibility?: string | null;
+  comparison?: string | null;
+  risks?: string | { risk: string; detail?: string; severity?: string }[] | null;
+  recommendation?: string | null;
+  evidence_links?: (string | { label?: string; title?: string; url?: string })[] | null;
+  limitations?: string | null;
+  sections?: { title?: string; heading?: string; body?: string; text?: string }[] | null;
+}
 export type DecisionReport = {
   id: string; recommendation: "go" | "conditional_go" | "no_go"; summary: string;
   risks: { risk: string; detail: string; severity: string }[];
   evidence_ids: string[]; status: "draft" | "approved";
   approved_at: string | null; created_at: string;
+  /** Present once the pipeline's synthesis step has written the final document. */
+  final_document?: FinalDocument | string | null;
 };
 /** One paper returned by project-less discovery (POST /discover) for the new-project wizard. */
 export interface DiscoveredPaper {
@@ -166,6 +181,10 @@ export interface AskResult {
   models?: Partial<Record<"model_a" | "model_b", ModelBreakdown>> | null;
   /** The closing statement from the cross-check. Absent on older answers. */
   statement?: string | null;
+  /** Follow-up questions the server suggests after this answer, when it sends them inline.
+      Absent otherwise — the chat then asks POST /projects/{id}/suggestions, and shows no
+      chips at all if that fails too. */
+  suggestions?: string[];
   /** Points where the papers or conditions differ (lenient cross-check); each keeps both citations. */
   differences?: Conflict[] | null;
   /** "Find papers" result: the papers list, no model answer. Only on kind "papers". */
@@ -188,6 +207,13 @@ export interface ResearchSettings {
   repo_ids: string[];
   panel: string;
   reasoning: string;
+  /** Source categories the research may draw on (academic, standards, industry, manufacturer,
+      commercial). Absent on older projects: every category is used. */
+  categories?: string[];
+  /** Scholarly providers the research may search (openalex, europepmc, crossref,
+      semantic_scholar; unpaywall only resolves open-access PDFs). Google Scholar is never
+      in this list — it has no official API. */
+  providers?: string[];
 }
 /** A follow-up the project's saved sources did not cover: the client is told first, then asks again online. */
 export interface NotInSavedSources { kind: "not_in_saved_sources"; note: string; saved_sources: number }
@@ -385,3 +411,72 @@ export type EvidenceDetail = {
   statement: string | null;
   models: EvidenceModels;
 };
+
+/* ---- Full-research pipeline (run every work package in turn, then synthesise) ---- */
+/** One work package's place in a pipeline run. "synthesis" is the closing step that pulls the
+    finished work packages together; "waiting" means an earlier step has to finish first. */
+export type PipelineStepStatus =
+  | "queued" | "running" | "complete" | "failed" | "waiting" | "not_started" | "synthesis";
+/** Counts keyed by name (search angle or source category), or a plain list of names. */
+export type PipelineCounts = Record<string, number> | string[] | null;
+/** The judge's verdict on one step, in whichever shape the server sends it. */
+export type PipelineJudge =
+  | string
+  | {
+      verdict?: Record<string, unknown> | string | null;
+      statement?: string | null;
+      summary?: string | null;
+      raw?: string[];
+    }
+  | null;
+export interface PipelineStep {
+  /** The work package's research task; null only for a step with no work package behind it. */
+  task_id: string | null;
+  code: string | null;
+  title: string;
+  status: PipelineStepStatus;
+  papers_read: number;
+  findings: number;
+  error: string | null;
+  /** Search angles that found evidence for this step, with counts when the server knows them. */
+  angles: PipelineCounts;
+  /** Source categories read for this step, with counts when the server knows them. */
+  categories: PipelineCounts;
+  /** What Model A and Model B each found on this step (same shape as the evidence run's
+      models). Absent until the step's dual-model run has stored its result. */
+  models?: EvidenceModels | null;
+  /** The judge's decision on the two models' findings for this step. */
+  judge?: PipelineJudge;
+  /** The cross-check closing statement for this step, when the server sends it separately. */
+  statement?: string | null;
+  /** The judge's statement for this step, as the pipeline status sends it. */
+  judge_statement?: string | null;
+  /** Which of the 7 research stages this step is on (1 Research Topic … 7 Evidence storage):
+      {stage, label} from the server, or a number/stage key. Null/absent when it has not
+      started — the panel then derives the stage from the step status. */
+  current_stage?: number | string | { stage: number; label?: string } | null;
+}
+export interface PipelineRun {
+  id: string;
+  /** queued / running while it works; complete / failed once it ends. Kept open so a new
+      server-side state still renders instead of breaking the panel. */
+  status: string;
+  started_at: string | null;
+  finished_at: string | null;
+  error: string | null;
+  /** The work package running right now, while the pipeline is going. */
+  current_task_id?: string | null;
+  /** The draft decision report the synthesis step produced, once it exists. */
+  decision_report_id?: string | null;
+}
+/** GET /projects/{id}/pipeline/status — pipeline is null when no full run has happened yet. */
+export interface PipelineStatus { pipeline: PipelineRun | null; steps: PipelineStep[] }
+/** POST /projects/{id}/pipeline/run (202) — the run that just started, with its steps. */
+export interface PipelineRunResult { pipeline: PipelineRun; steps: PipelineStep[] }
+/** POST /projects/{id}/work-packages/template — created/existing are counts (or the rows
+    themselves); steps is the project's work packages after the template was applied. */
+export interface TemplateWorkPackagesResult {
+  created: number | unknown[];
+  existing: number | unknown[];
+  steps: PipelineStep[];
+}
