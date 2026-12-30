@@ -71,3 +71,39 @@ export function plainToSfdt(text: string): string {
   doc.sections[0].blocks = (text || "").split("\n").map((line) => paragraph("Normal", line ? [{ text: line }] : []));
   return JSON.stringify(doc);
 }
+
+/** The final document's stored Markdown as SFDT, for opening it in the same
+ *  Syncfusion Word editor the work package workspace uses. Headings keep their
+ *  level, bullets/numbers keep a marker, table rows become ruled text lines
+ *  (cells joined with " | "), **bold** stays bold. */
+export function markdownToSfdt(text: string): string {
+  const doc = blankDocument();
+  const blocks: Block[] = [];
+  const inlines = (line: string): Inline[] =>
+    line.split(/(\*\*[^*]+\*\*)/g).filter(Boolean).map((part) =>
+      part.startsWith("**") && part.endsWith("**")
+        ? { text: part.slice(2, -2), characterFormat: { bold: true } }
+        : { text: part });
+  for (const raw of (text || "").split("\n")) {
+    const line = raw.trim();
+    if (!line) { blocks.push(paragraph("Normal", [])); continue; }
+    if (/^\|[|:\-\s]+\|$/.test(line)) continue; // table separator
+    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+    if (heading) {
+      blocks.push(paragraph(`Heading ${Math.min(heading[1].length, 3)}`, inlines(heading[2])));
+      continue;
+    }
+    if (line.startsWith("|") && line.endsWith("|")) {
+      const cells = line.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      blocks.push(paragraph("Normal", inlines(cells.join("  |  "))));
+      continue;
+    }
+    if (line.startsWith("- ") || line.startsWith("* ")) {
+      blocks.push(paragraph("Normal", inlines(line.slice(2)), "• "));
+      continue;
+    }
+    blocks.push(paragraph("Normal", inlines(line)));
+  }
+  if (blocks.length) doc.sections[0].blocks = blocks;
+  return JSON.stringify(doc);
+}
