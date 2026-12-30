@@ -198,6 +198,13 @@ function ProjectsPanelInner({
             New Research Study
           </Link>
           <Link
+            href={activeId ? `${V2}/projects/${activeId}/monitoring` : "#"}
+            className="mt-[14px] flex items-center gap-2 text-xs leading-[1.5] font-medium tracking-[-0.02em] text-body hover:text-[#101D37]"
+          >
+            <Icon icon={huge(UserGroupIcon)} size={13} stroke={1.1} />
+            Monitoring &amp; Decision
+          </Link>
+          <Link
             href={activeId ? `${V2}/projects/${activeId}/timeline` : "#"}
             className="mt-[14px] flex items-center gap-2 text-xs leading-[1.5] font-medium tracking-[-0.02em] text-body hover:text-[#101D37]"
           >
