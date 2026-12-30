@@ -138,6 +138,10 @@ export type DecisionReport = {
   approved_at: string | null; created_at: string;
   /** Present once the pipeline's synthesis step has written the final document. */
   final_document?: FinalDocument | string | null;
+  /** Word-editor (SFDT) edited copy, once someone edits this version. */
+  edited_sfdt?: string | null;
+  edited_version?: number;
+  edited_from?: string | null;
 };
 /** One paper returned by project-less discovery (POST /discover) for the new-project wizard. */
 export interface DiscoveredPaper {
