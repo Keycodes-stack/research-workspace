@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Add01Icon,
   BookOpen01Icon,
@@ -14,6 +14,9 @@ import {
 } from "@hugeicons/core-free-icons";
 import Icon, { huge } from "@/components/v2/dashboard/Icon";
 import { Switch } from "./ResearchPickers";
+import { api } from "@/lib/api";
+import type { KnowledgeSource } from "@/lib/types";
+import { useProjects } from "@/components/v2/V2Frame";
 import {
   APPROVED,
   METHODOLOGIES,
@@ -136,6 +139,31 @@ export default function KnowledgeLibrary() {
     Clips: k.clips.length,
   };
 
+  /* Project sources: the real sources research collected, filtered by project.
+     The project dropdown sends ?project_id= to the API; "All projects" sends none. */
+  const { projects } = useProjects();
+  const [sourceProject, setSourceProject] = useState<string>("all");
+  const [projectSources, setProjectSources] = useState<KnowledgeSource[] | null>(null);
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    setProjectSources(null);
+    setSourcesError(null);
+    if (typeof api.knowledgeSources !== "function") {
+      setProjectSources([]);
+      return;
+    }
+    api.knowledgeSources(sourceProject === "all" ? undefined : sourceProject)
+      .then((rows) => { if (live) setProjectSources(rows); })
+      .catch(() => {
+        if (live) {
+          setProjectSources([]);
+          setSourcesError("Project sources could not be loaded just now. Please try again.");
+        }
+      });
+    return () => { live = false; };
+  }, [sourceProject]);
+
   return (
     <div className="flex w-full flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -204,6 +232,83 @@ export default function KnowledgeLibrary() {
           </button>
         ))}
       </div>
+
+      <section className={CARD}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className={H2}>Project sources</h2>
+            <p className="text-xs text-body">
+              Sources collected for a project. Choose a project to see only its sources.
+            </p>
+          </div>
+          <label className="flex items-center gap-2 text-sm text-[#344054]">
+            Project
+            <select
+              aria-label="Filter sources by project"
+              value={sourceProject}
+              onChange={(e) => setSourceProject(e.target.value)}
+              className="rounded-[10px] border border-[#EDEDF0] bg-white px-2 py-1.5 text-sm font-medium text-[#101D37]"
+            >
+              <option value="all">All projects</option>
+              {projects.map((project) => (
+                <option key={project.id} value={project.id}>{project.name}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {sourcesError ? (
+          <p className="rounded-[10px] border border-[#EDEDF0] bg-[#FAFAFA] px-3 py-2 text-sm text-[#344054]">
+            {sourcesError}
+          </p>
+        ) : projectSources === null ? (
+          <p className="text-sm text-body">Loading sources…</p>
+        ) : projectSources.length === 0 ? (
+          <p className="text-sm text-body">
+            {sourceProject === "all"
+              ? "No project sources yet. They appear here as research collects them."
+              : "No sources for this project yet."}
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {projectSources.map((source) => (
+              <li
+                key={source.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#EDEDF0] bg-white px-4 py-3"
+              >
+                <span className="min-w-0">
+                  {source.source_url ? (
+                    <a
+                      href={source.source_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block truncate text-sm font-semibold text-[#101D37] no-underline hover:text-blue"
+                    >
+                      {source.title || source.filename || "Untitled source"}
+                    </a>
+                  ) : (
+                    <span className="block truncate text-sm font-semibold text-[#101D37]">
+                      {source.title || source.filename || "Untitled source"}
+                    </span>
+                  )}
+                  <span className="block truncate text-xs text-body">
+                    {[
+                      source.project_name,
+                      source.venue,
+                      source.year ? String(source.year) : null,
+                      source.doi ? `DOI ${source.doi}` : null,
+                    ].filter(Boolean).join(" · ") || source.origin}
+                  </span>
+                </span>
+                {source.category && (
+                  <span className="shrink-0 rounded-md bg-[#F2F4F7] px-2 py-1 text-xs font-medium text-[#475467]">
+                    {source.category}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       {notice && (
         <p

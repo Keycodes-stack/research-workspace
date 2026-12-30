@@ -11,7 +11,7 @@ import pytest
 from tests.fakes import USER_A, USER_B, db_exec, hdr
 from tests.helpers import make_pdf
 
-from test_sources_api import mk_project
+from tests.test_sources_api import mk_project
 
 
 def ingest(api, project, papers, user=USER_A):

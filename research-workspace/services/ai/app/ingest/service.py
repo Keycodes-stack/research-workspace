@@ -9,6 +9,7 @@ from uuid import UUID
 import asyncpg
 import httpx
 
+from ..categories import classify_source
 from ..retrieval.models import Paper
 from . import store
 from .chunking import chunk_lines
@@ -137,7 +138,13 @@ async def build_session_sources(
         sid = await pool.fetchval(
                 INSERT_SOURCE, project_id, p.origin, p.doi, p.title, p.authors, p.venue,
                 p.year, p.cited_by_count, p.abstract, p.source_url, p.pdf_url, in_library,
-                getattr(p, "category", "academic") or "academic",
+                # A paper stored without a category (selected-paper ingest, older
+                # callers) is classified here, so it does not default to academic
+                # and leave its real category at zero.
+                (getattr(p, "category", None)
+                 if getattr(p, "category", None) not in (None, "", "academic")
+                 else classify_source(p.title, p.venue, p.source_url, p.abstract,
+                                      getattr(p, "provider", None))),
                 getattr(p, "provider", None) or p.origin,
             )
         state["sid"] = sid

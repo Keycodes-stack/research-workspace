@@ -227,7 +227,7 @@ def test_run_guard_times_out_a_hung_run_and_frees_its_slot(monkeypatch):
     and its semaphore slot is released (both slots free again afterwards)."""
     pool = FakePool()
 
-    async def hanging(task_id, requested_by):
+    async def hanging(task_id, requested_by, prior_context=None):
         await asyncio.sleep(3600)
 
     async def fake_pool():
@@ -249,7 +249,7 @@ def test_bare_timeout_error_is_shown_as_a_plain_reason(monkeypatch):
     timeout message, never as the raw class name "TimeoutError" the chat used to show."""
     pool = FakePool()
 
-    async def raising(task_id, requested_by):
+    async def raising(task_id, requested_by, prior_context=None):
         raise asyncio.TimeoutError()
 
     monkeypatch.setattr(evidence, "run_evidence", raising)

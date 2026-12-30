@@ -23,12 +23,18 @@ from uuid import UUID
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException
 
+from fastapi import Body
+
 from .access import project_for_user, project_with
 from .auth import require_user
-from .categories import CATEGORIES
+from .categories import CATEGORIES, category_progress
 from .clients import get_pool
 from .evidence import panel_model_labels, schedule_runs
 from .governance import Meter, audit, check_budget
+from .insights import (
+    boundary_status, boundary_table, limitations_table, material_comparison_table,
+    panel_comparison_rows, panel_comparison_table, recommendation_out,
+)
 from .monitoring import LIMITATIONS_NOTE, decide
 from .queries import wp_angles
 from .research_settings import load_project_llms
@@ -66,6 +72,33 @@ STANDARD_WORK_PACKAGES: tuple[tuple[str, str], ...] = (
      "and monitor for new evidence that could change it." + _REFERENCE),
 )
 
+# The 8-package feasibility set: the standard six plus Standards & Qualification (WP3:
+# API 15S/15SA, ISO 14692, DNV, ASTM qualification) and UAE Supply Chain & Localization
+# (WP4: UAE manufacturing, suppliers and local-content supply chain), in pipeline order.
+FEASIBILITY8_WORK_PACKAGES: tuple[tuple[str, str], ...] = (
+    STANDARD_WORK_PACKAGES[0],
+    STANDARD_WORK_PACKAGES[1],
+    ("Standards & Qualification",
+     "Assess the applicable standards and qualification requirements: API 15S and API 15SA, "
+     "ISO 14692, ISO 20144, DNV and ASTM design, testing and qualification requirements, "
+     "what passing them requires, and where public standards do not cover ADNOC "
+     "specifications." + _REFERENCE),
+    STANDARD_WORK_PACKAGES[2],
+    ("UAE Supply Chain & Localization",
+     "Assess UAE manufacturing and localization: local manufacturers and suppliers, "
+     "production capacity within the UAE, raw-material and component supply chain, "
+     "in-country value and localization requirements, and what would still need to be "
+     "imported." + _REFERENCE),
+    STANDARD_WORK_PACKAGES[3],
+    STANDARD_WORK_PACKAGES[4],
+    STANDARD_WORK_PACKAGES[5],
+)
+
+WORK_PACKAGE_TEMPLATES: dict[str, tuple[tuple[str, str], ...]] = {
+    "feasibility6": STANDARD_WORK_PACKAGES,
+    "feasibility8": FEASIBILITY8_WORK_PACKAGES,
+}
+
 _running: dict[UUID, asyncio.Task] = {}  # live pipeline jobs by pipeline id: strong references,
 # so a running pipeline is never garbage-collected. Removed by the done callback.
 _POLL_S = 2.0
@@ -78,12 +111,18 @@ def is_decision_wp(title: str | None) -> bool:
     return "decision" in (title or "").lower()
 
 
-def plan_template(existing_titles: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
-    """Which standard packages to create and which already exist (title match is
-    case-insensitive; the existing title is returned as stored). Pure, for tests."""
+def plan_template(existing_titles: list[str],
+                  template: str = "feasibility6") -> tuple[list[tuple[str, str]], list[str]]:
+    """Which template packages to create and which already exist (title match is
+    case-insensitive; the existing title is returned as stored). The template is
+    "feasibility6" (the standard six) or "feasibility8" (six plus Standards &
+    Qualification and UAE Supply Chain & Localization). Pure, for tests."""
+    packages = WORK_PACKAGE_TEMPLATES.get(template)
+    if packages is None:
+        raise ValueError(f"unknown work package template: {template}")
     by_lower = {t.strip().lower(): t for t in existing_titles if t and t.strip()}
     to_create, existing = [], []
-    for title, brief in STANDARD_WORK_PACKAGES:
+    for title, brief in packages:
         if title.lower() in by_lower:
             existing.append(by_lower[title.lower()])
         else:
@@ -199,62 +238,122 @@ def _evidence_index(items: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _package_findings(items: list[dict], packages: list[dict],
+                      title_words: tuple[str, ...]) -> list[dict]:
+    """Findings from the packages whose title contains any of title_words."""
+    titles = {wp.get("title") for wp in packages
+              if any(w in (wp.get("title") or "").lower() for w in title_words)}
+    return [i for i in items if i.get("wp_title") in titles]
+
+
+def _findings_lines(found: list[dict], gap: str, limit: int = 8) -> str:
+    if not found:
+        return f"Evidence gap: {gap}"
+    return "\n".join(
+        f"- {' '.join(str(i.get('claim_text') or '').split())[:300]}" for i in found[:limit])
+
+
 def deterministic_final_document(draft: dict, items: list[dict],
-                                 packages: list[dict], incomplete: list[dict]) -> str:
-    """The final document when no judge model answers: same sections, built only from the
-    stored findings and the deterministic decision. Pure, for tests."""
+                                 packages: list[dict], incomplete: list[dict],
+                                 comparison_rows: list[dict] | None = None,
+                                 monitoring: dict | None = None) -> str:
+    """The final document when no judge model answers: the deliverable-labelled sections,
+    built only from the stored findings and the deterministic decision. Every section with
+    no evidence says so as an evidence gap; a plain Go is never written. Pure, for tests."""
     label = {"go": "Go", "conditional_go": "Conditional Go",
              "no_go": "No-Go"}[draft["recommendation"]]
     by_package: dict[str, list[dict]] = {}
     for i in items:
         by_package.setdefault(i.get("wp_title") or "Work package", []).append(i)
-    feasibility = []
+    research = []
     for wp in packages:
         if is_decision_wp(wp.get("title")):
             continue
         found = by_package.get(wp.get("title"), [])
-        feasibility.append(f"### {wp.get('title')}")
-        if found:
-            feasibility += [f"- {' '.join(str(i.get('claim_text') or '').split())[:300]}"
-                            for i in found[:8]]
-        else:
-            feasibility.append("- No findings recorded for this package.")
-    risks = "\n".join(f"- **{r['risk']}** ({r['severity']}): {r['detail']}"
-                      for r in draft["risks"]) or "- No risks recorded."
+        research.append(f"### {wp.get('title')}")
+        research.append(_findings_lines(
+            found, "no findings recorded for this package yet."))
+    manufacturing = _package_findings(
+        items, packages, ("manufacturing", "supply chain", "localization", "localisation"))
+    financial = _package_findings(items, packages, ("commercial", "economic", "financial"))
+    risk_rows = "\n".join(
+        f"| {r['risk']} | {r['severity']} | {str(r['detail']).replace('|', '/')} |"
+        for r in draft["risks"]) or "| No risks recorded | — | — |"
+    gaps = [row for row in boundary_status(items) if row["status"] == "evidence_gap"]
+    gap_lines = "\n".join(f"- {row['label']}: {row['note']}" for row in gaps) or \
+        "- No boundary parameter is completely without findings; weak parameters are " \
+        "named in the boundary table above."
     incomplete_note = ""
     if incomplete:
         names = ", ".join(f"{p_['title']} ({p_['status']})" for p_ in incomplete)
         incomplete_note = (f"\nWork package(s) that did not finish: {names}. "
                            "Regenerate this document once they complete.\n")
+    monitoring = monitoring or {}
+    category_counts = monitoring.get("source_categories") or {}
+    progress = category_progress(category_counts)
+    target_lines = "\n".join(
+        f"- {category}: {row['count']} source(s), target {row['min']}–{row['max']} "
+        f"({row['status']})" for category, row in progress.items())
     return f"""# Final assessment (draft)
 
 Recommendation: {label} (draft, human approval required)
 {incomplete_note}
-## Feasibility
+## Research report
 
-{chr(10).join(feasibility) if feasibility else "No work package findings exist yet."}
+{chr(10).join(research) if research else "Evidence gap: no work package findings exist yet."}
 
-## Composite vs carbon steel comparison
+## Material comparison
 
-The findings above are the comparison evidence collected so far. Where a package recorded
-no finding on cost, lifecycle, corrosion, pressure/temperature limits, or UAE manufacture,
-that part of the comparison is still open and must not be assumed.
+{material_comparison_table(items)}
 
-## Risks
+### Operating boundaries
 
-{risks}
+{boundary_table(items)}
 
-## Recommendation
+## Manufacturing assessment
+
+{_findings_lines(manufacturing, "no manufacturing or UAE supply-chain findings recorded yet; local manufacture must not be assumed.")}
+
+## Financial assessment
+
+{_findings_lines(financial, "no commercial or lifecycle-cost findings recorded yet; commercial viability must not be assumed.")}
+
+## Risk register
+
+| Risk | Severity | Detail |
+|---|---|---|
+{risk_rows}
+
+## Decision report
 
 {label} (draft). {draft["summary"]}
 
-## Evidence
+### Panel of models comparison
 
-{_evidence_index(items)}
+{panel_comparison_table(comparison_rows or [])}
 
-## Limitations
+## Monitoring dashboard
+
+Unread monitoring signal(s): {monitoring.get("unread_signals", 0)}. New evidence is flagged
+for human review; monitoring never changes findings or this recommendation by itself.
+
+Source-category progress against targets:
+
+{target_lines}
+
+## Limitations & evidence gaps
 
 {LIMITATIONS_NOTE}
+
+{limitations_table()}
+
+### Evidence gaps
+
+{gap_lines}
+
+## Evidence index
+
+{_evidence_index(items)}
 """
 
 
@@ -267,6 +366,8 @@ async def _work_packages(pool, project_id: UUID) -> list[dict]:
                   COALESCE(r.papers_read, 0) AS papers_read, r.error AS run_error,
                   r.statement AS run_statement, r.started_at AS run_started_at,
                   r.models AS run_models, r.judge AS run_judge,
+                  r.model_a AS run_model_a, r.model_b AS run_model_b,
+                  r.disagreement AS run_disagreement,
                   (SELECT count(*) FROM evidence_items i WHERE i.task_id = t.id) AS findings
            FROM tasks t JOIN work_packages w ON w.id = t.work_package_id
            LEFT JOIN evidence_runs r ON r.task_id = t.id
@@ -309,6 +410,12 @@ async def _steps(pool, project_id: UUID, pipeline: dict | None) -> list[dict]:
     categories: dict[str, dict[str, int]] = {}
     for r in category_rows:
         categories.setdefault(str(r["task_id"]), {c: 0 for c in CATEGORIES})[r["category"]] = r["n"]
+    finding_rows = await pool.fetch(
+        """SELECT task_id, claim_text, status, confirmed, found_by FROM evidence_items
+           WHERE project_id = $1 ORDER BY seq""", project_id)
+    findings_by_task: dict[str, list[dict]] = {}
+    for r in finding_rows:
+        findings_by_task.setdefault(str(r["task_id"]), []).append(dict(r))
     steps = []
     for wp in packages:
         status = derive_step_status(
@@ -353,6 +460,14 @@ async def _steps(pool, project_id: UUID, pipeline: dict | None) -> list[dict]:
                                    else None),
             "current_stage": derive_current_stage(
                 status, progress_steps(wp["task_id"]), decision=decision),
+            # Panel-of-models comparison rows from this package's stored run
+            # (model_a/model_b/disagreement), falling back to its findings.
+            "comparison": panel_comparison_rows(
+                {"model_a": wp.get("run_model_a"), "model_b": wp.get("run_model_b"),
+                 "disagreement": wp.get("run_disagreement")},
+                findings_by_task.get(str(wp["task_id"]), [])),
+            "category_progress": category_progress(
+                categories.get(str(wp["task_id"]), {})),
         })
     return steps
 
@@ -398,13 +513,17 @@ async def _prior_context(pool, completed_task_ids: list[UUID]) -> str | None:
 
 async def _judge_document(pool, project_id: UUID, user_id: UUID | None, draft: dict,
                           items: list[dict], packages: list[dict],
-                          incomplete: list[dict]) -> tuple[str, str]:
+                          incomplete: list[dict],
+                          comparison_rows: list[dict] | None = None,
+                          monitoring: dict | None = None) -> tuple[str, str]:
     """The final judge document: Model A reads every package's findings and writes it;
     Model B is the fallback; if no model answers, the deterministic document is used.
     The deterministic recommendation is anchored in the header either way, evidence links
     and the limitations note are appended deterministically, and a model failure never
     fails the pipeline. Returns (document, model label or 'deterministic')."""
-    fallback = deterministic_final_document(draft, items, packages, incomplete)
+    fallback = deterministic_final_document(draft, items, packages, incomplete,
+                                            comparison_rows=comparison_rows,
+                                            monitoring=monitoring)
     try:
         llms, panel_used = await load_project_llms(pool, project_id)
         await check_budget(pool, project_id)
@@ -446,12 +565,17 @@ async def _judge_document(pool, project_id: UUID, user_id: UUID | None, draft: d
         f"Deterministic recommendation (do not change it, and never write a plain Go): "
         f"{label} (draft, feasibility stage).\n{incomplete_note}\n"
         "Findings by work package:\n\n" + "\n\n".join(sections)[:14000] + "\n\n"
-        "Write the final document in Markdown with exactly these sections:\n"
-        "## Feasibility\n## Composite vs carbon steel comparison\n## Risks\n"
-        "## Recommendation\n"
-        "The comparison must cover technical performance, corrosion, cost/lifecycle, and "
-        "manufacture within the UAE, only as far as the findings support each point. "
-        "The recommendation section must state the deterministic recommendation above as a "
+        "Write the final document in Markdown with exactly these deliverable-labelled "
+        "sections:\n"
+        "## Research report\n## Material comparison\n## Manufacturing assessment\n"
+        "## Financial assessment\n## Risk register\n## Decision report\n"
+        "## Monitoring dashboard\n"
+        "The material comparison must cover technical performance, corrosion, "
+        "cost/lifecycle, and manufacture within the UAE, only as far as the findings "
+        "support each point; where evidence for a section or a side of the comparison "
+        "is missing, write 'Evidence gap:' and say what is missing — never assume "
+        "composite is better, and never write a plain Go. "
+        "The decision report must state the deterministic recommendation above as a "
         "draft needing human approval.")
     meter = Meter(llms)
     body, used = None, "deterministic"
@@ -471,10 +595,17 @@ async def _judge_document(pool, project_id: UUID, user_id: UUID | None, draft: d
         log.exception("could not record judge usage for project %s", project_id)
     if body is None:
         return fallback, "deterministic"
+    # Deterministic appendices the model must not rewrite: the panel comparison, the
+    # operating-boundary status, the limitations register and the evidence index.
     document = (f"# Final assessment (draft)\n\n"
                 f"Recommendation: {label} (draft, human approval required)\n\n"
-                f"{body}\n\n## Evidence\n\n{_evidence_index(items)}\n\n"
-                f"## Limitations\n\n{LIMITATIONS_NOTE}\n")
+                f"{body}\n\n"
+                f"### Panel of models comparison\n\n"
+                f"{panel_comparison_table(comparison_rows or [])}\n\n"
+                f"### Operating boundaries\n\n{boundary_table(items)}\n\n"
+                f"## Limitations & evidence gaps\n\n{LIMITATIONS_NOTE}\n\n"
+                f"{limitations_table()}\n\n"
+                f"## Evidence index\n\n{_evidence_index(items)}\n")
     return document, used
 
 
@@ -484,7 +615,8 @@ async def generate_decision_draft(pool, project_id: UUID, incomplete: list[dict]
     """Insert the draft decision report (status 'draft') from the project's findings,
     with the final judge document on it."""
     items = [dict(r) for r in await pool.fetch(
-        """SELECT i.id, i.seq, i.status, i.confirmed, i.claim_text, i.source_title, i.doi,
+        """SELECT i.id, i.seq, i.status, i.confirmed, i.claim_text, i.quote, i.technology,
+                  i.operating_conditions, i.limitations, i.found_by, i.source_title, i.doi,
                   i.source_url, w.title AS wp_title
            FROM evidence_items i JOIN tasks t ON t.id = i.task_id
            LEFT JOIN work_packages w ON w.id = t.work_package_id
@@ -496,8 +628,23 @@ async def generate_decision_draft(pool, project_id: UUID, incomplete: list[dict]
     draft = build_decision_draft(items, unread or 0, incomplete)
     if packages is None:
         packages = await _work_packages(pool, project_id)
+    comparison_rows = []
+    for wp in packages:
+        if is_decision_wp(wp.get("title")):
+            continue
+        wp_items = [i for i in items if i.get("wp_title") == wp.get("title")]
+        for row in panel_comparison_rows(
+                {"model_a": wp.get("run_model_a"), "model_b": wp.get("run_model_b"),
+                 "disagreement": wp.get("run_disagreement")}, wp_items):
+            comparison_rows.append({"work_package": wp.get("title"), **row})
+    category_rows = await pool.fetch(
+        "SELECT category, count(*) AS n FROM sources WHERE project_id = $1 GROUP BY category",
+        project_id)
+    monitoring = {"unread_signals": unread or 0,
+                  "source_categories": {r["category"]: r["n"] for r in category_rows}}
     document, document_model = await _judge_document(
-        pool, project_id, user_id, draft, items, packages, incomplete)
+        pool, project_id, user_id, draft, items, packages, incomplete,
+        comparison_rows=comparison_rows, monitoring=monitoring)
     return await pool.fetchval(
         """INSERT INTO decision_reports
                (project_id, recommendation, summary, risks, evidence_ids,
@@ -604,17 +751,31 @@ async def start_pipeline(project=Depends(project_with("researcher")),
 
 @router.get("/projects/{project_id}/pipeline/status")
 async def pipeline_status(project=Depends(project_for_user), pool=Depends(get_pool)):
-    """The latest pipeline (or null) and every work package as a step, in pipeline order."""
+    """The latest pipeline (or null) and every work package as a step, in pipeline order,
+    plus the current recommendation (GO / CONDITIONAL / NO-GO) for highlighting."""
     pid = project["id"]
     pipeline = await _latest_pipeline(pool, pid)
-    return {"pipeline": _pipeline_out(pipeline), "steps": await _steps(pool, pid, pipeline)}
+    report = await pool.fetchrow(
+        """SELECT recommendation, status FROM decision_reports WHERE project_id = $1
+           ORDER BY created_at DESC LIMIT 1""", pid)
+    recommendation = recommendation_out(report["recommendation"] if report else None)
+    if report:
+        recommendation["status"] = report["status"]
+    return {"pipeline": _pipeline_out(pipeline), "steps": await _steps(pool, pid, pipeline),
+            "recommendation": recommendation}
 
 
 @router.post("/projects/{project_id}/work-packages/template")
-async def create_template_work_packages(project=Depends(project_with("researcher")),
+async def create_template_work_packages(body: dict | None = Body(default=None),
+                                        project=Depends(project_with("researcher")),
                                         user: UUID = Depends(require_user), pool=Depends(get_pool)):
-    """Create the standard six work packages that do not exist yet (idempotent: an existing
-    title, in any casing, is never created twice). Research is not started here."""
+    """Create the chosen template's work packages that do not exist yet (idempotent: an
+    existing title, in any casing, is never created twice). Body:
+    {"template": "feasibility6" | "feasibility8"}; no body means feasibility6.
+    Research is not started here."""
+    template = (body or {}).get("template") or "feasibility6"
+    if template not in WORK_PACKAGE_TEMPLATES:
+        raise HTTPException(422, "template must be 'feasibility6' or 'feasibility8'.")
     pid = project["id"]
     created: list[tuple[str, UUID]] = []
     async with pool.acquire() as conn, conn.transaction():
@@ -622,7 +783,7 @@ async def create_template_work_packages(project=Depends(project_with("researcher
         await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", f"wp-template:{pid}")
         existing_titles = [r["title"] for r in await conn.fetch(
             "SELECT title FROM work_packages WHERE project_id = $1", pid)]
-        to_create, existing = plan_template(existing_titles)
+        to_create, existing = plan_template(existing_titles, template)
         for title, brief in to_create:
             tid, _wp_id, _code = await insert_work_package(
                 conn, pid, title, brief, None, None, work_package_template(brief, title))
@@ -630,5 +791,6 @@ async def create_template_work_packages(project=Depends(project_with("researcher
     for title, tid in created:
         await audit(pool, pid, user, "task.create", "task", tid, title=title, source="wp_template")
     pipeline = await _latest_pipeline(pool, pid)
-    return {"created": [title for title, _tid in created], "existing": existing,
+    return {"template": template,
+            "created": [title for title, _tid in created], "existing": existing,
             "steps": await _steps(pool, pid, pipeline)}

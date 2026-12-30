@@ -5,12 +5,24 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ANGLE_LABEL, CATEGORY_LABEL } from "@/components/v2/monitoring/Radar";
 import SourceSelection from "@/components/v2/projects/SourceSelection";
+import { ModelComparisonTable, comparisonRowsFromModels } from "@/components/v2/projects/ResearchFlow";
 import { api, httpStatusOf } from "@/lib/api";
 import type { EvidenceModels, PipelineCounts, PipelineStatus, PipelineStep, PipelineStepStatus } from "@/lib/types";
 import { V2 } from "@/lib/v2/routes";
 
 /** The standard feasibility set the template endpoint adds (kept in step with the server). */
 export const STANDARD_WORK_PACKAGES = 6;
+/** The extended set: the standard 6 plus Standards & Qualification and UAE Supply Chain. */
+export const EXTENDED_WORK_PACKAGES = 8;
+export type TemplateKey = "feasibility6" | "feasibility8";
+const TEMPLATE_OPTIONS: { key: TemplateKey; label: string; detail: string }[] = [
+  { key: "feasibility6", label: "6 work packages", detail: "The standard feasibility set." },
+  {
+    key: "feasibility8",
+    label: "8 work packages",
+    detail: "With Standards & Qualification + UAE Supply Chain & Localization.",
+  },
+];
 
 const STEP_LABEL: Record<PipelineStepStatus, string> = {
   queued: "Waiting in queue",
@@ -32,8 +44,8 @@ const STEP_CLS: Record<PipelineStepStatus, string> = {
   synthesis: "bg-[#EFF4FF] text-blue",
 };
 
-const chip = "rounded-full bg-[#F2F4F7] px-2.5 py-0.5 text-xs font-medium text-[#344054]";
-const calmNote = "rounded-[12px] border border-[#E4E7EC] bg-[#F9FAFB] px-3 py-2 text-sm text-[#344054]";
+const chip = "rounded-md bg-[#F2F4F7] px-2 py-1 text-xs font-medium text-[#475467]";
+const calmNote = "rounded-[10px] border border-[#EDEDF0] bg-[#FAFAFA] px-3 py-2 text-sm text-[#344054]";
 
 /** Angle/category counts as [name, count] pairs, whether the server sent a map or a name list. */
 function countEntries(counts: PipelineCounts): [string, number | null][] {
@@ -187,7 +199,7 @@ function StepModels({ projectId, step }: { projectId: string; step: PipelineStep
     if (step.status !== "complete" && step.status !== "failed") return null;
     return <p className="mt-2 text-xs text-[#667085]">
       Model A, Model B and Judge detail is not available for this step yet.
-      {evidenceHref && <> <Link href={evidenceHref} className="font-medium text-blue no-underline hover:underline">Open its evidence</Link></>}
+      {evidenceHref && <> <Link href={evidenceHref} className="font-medium text-blue no-underline">Open its evidence</Link></>}
     </p>;
   }
 
@@ -196,7 +208,7 @@ function StepModels({ projectId, step }: { projectId: string; step: PipelineStep
       {MODEL_ROLES.map(({ key, title, role }) => {
         const m = models[key];
         const claims = m?.claims ?? [];
-        return <article key={key} aria-label={`${title} findings`} className="rounded-[12px] border border-[#EDEDF0] bg-[#FAFAFA] p-3">
+        return <article key={key} aria-label={`${title} findings`} className="rounded-[14px] border border-[#EDEDF0] bg-[#FAFAFA] p-4">
           <header className="flex flex-wrap items-baseline justify-between gap-2">
             <h4 className="text-sm font-semibold text-[#101D37]">{title}</h4>
             <span className="text-xs text-[#667085]">{m?.label ? `${role} · ${m.label}` : role}</span>
@@ -210,9 +222,9 @@ function StepModels({ projectId, step }: { projectId: string; step: PipelineStep
                   : `${m.verified ?? 0} claim${(m.verified ?? 0) === 1 ? "" : "s"} verified against the source text${m.purged ? `, ${m.purged} removed` : ""}.`}
               </p>
               {claims.length > 0 && <ul className="mt-2 flex flex-col gap-1.5">
-                {claims.slice(0, 3).map((c, i) => <li key={i} className="rounded-lg border border-[#EDEDF0] bg-white p-2">
+                {claims.slice(0, 3).map((c, i) => <li key={i} className="rounded-[10px] border border-[#EDEDF0] bg-white p-2">
                   <p className="text-sm leading-[1.5] text-[#101D37]">{c.text}</p>
-                  <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                  <span className={`mt-1 inline-block rounded-md px-2 py-0.5 text-[11px] font-medium ${
                     c.verified ? "bg-[#ECFDF3] text-[#067647]" : "bg-[#F2F4F7] text-[#475467]"}`}>
                     {c.verified ? "Verified against the source" : "Removed: did not pass the quote check"}
                   </span>
@@ -222,7 +234,7 @@ function StepModels({ projectId, step }: { projectId: string; step: PipelineStep
             </>}
         </article>;
       })}
-      <article aria-label="Judge decision" className="rounded-[12px] border border-[#EDEDF0] bg-[#FAFAFA] p-3">
+      <article aria-label="Judge decision" className="rounded-[14px] border border-[#EDEDF0] bg-[#FAFAFA] p-4">
         <header className="flex flex-wrap items-baseline justify-between gap-2">
           <h4 className="text-sm font-semibold text-[#101D37]">Judge</h4>
           <span className="text-xs text-[#667085]">Cross-check decision</span>
@@ -232,8 +244,13 @@ function StepModels({ projectId, step }: { projectId: string; step: PipelineStep
         </p>
       </article>
     </div>
+    <ModelComparisonTable
+      rows={step.comparison && step.comparison.length > 0
+        ? step.comparison
+        : comparisonRowsFromModels(models)}
+    />
     {evidenceHref && <p className="mt-2 text-xs text-[#667085]">
-      <Link href={evidenceHref} className="font-medium text-blue no-underline hover:underline">
+      <Link href={evidenceHref} className="font-medium text-blue no-underline">
         Model A, Model B and the Judge in full — open this work package&apos;s evidence
       </Link>
     </p>}
@@ -261,6 +278,7 @@ export default function PipelinePanel({ projectId, workPackageCount, onChanged }
   const [loadError, setLoadError] = useState("");
   const [starting, setStarting] = useState(false);
   const [addingTemplate, setAddingTemplate] = useState(false);
+  const [template, setTemplate] = useState<TemplateKey>("feasibility6");
   const [note, setNote] = useState("");
   // The action behind the calm note, so its "Try again" repeats exactly that action.
   const [retry, setRetry] = useState<null | "load" | "run" | "template">(null);
@@ -333,16 +351,16 @@ export default function PipelinePanel({ projectId, workPackageCount, onChanged }
     setRetry(null);
     setAddingTemplate(true);
     try {
-      const result = await api.addTemplateWorkPackages(projectId);
+      const result = await api.addTemplateWorkPackages(projectId, template);
       if (result.steps) setData((d) => ({ pipeline: d?.pipeline ?? null, steps: result.steps }));
       const created = asCount(result.created);
       setNote(created === 0
-        ? "The standard work packages are already on this project."
-        : "The standard work packages were added. You can rename or remove any of them.");
+        ? "Those work packages are already on this project."
+        : "The work packages were added. You can rename or remove any of them.");
       onChanged();
       void load();
     } catch {
-      setNote("The standard work packages could not be added just now.");
+      setNote("The work packages could not be added just now.");
       setRetry("template");
     } finally {
       setAddingTemplate(false);
@@ -351,7 +369,9 @@ export default function PipelinePanel({ projectId, workPackageCount, onChanged }
 
   const retryAction = retry === "run" ? run : retry === "template" ? addTemplate : load;
   const completeCount = steps.filter((s) => s.status === "complete").length;
-  const showTemplate = workPackageCount !== null && workPackageCount < STANDARD_WORK_PACKAGES;
+  // The template choice stays available until the extended 8 are on the project, so a
+  // project that started with the standard 6 can still add the two extra packages.
+  const showTemplate = workPackageCount !== null && workPackageCount < EXTENDED_WORK_PACKAGES;
   const runDisabled = active || workPackageCount === null || workPackageCount === 0;
   // Queue places are counted over the waiting steps only, in run order.
   const queuePlace = new Map<string, number>();
@@ -369,10 +389,26 @@ export default function PipelinePanel({ projectId, workPackageCount, onChanged }
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {showTemplate && <button type="button" onClick={() => void addTemplate()} disabled={addingTemplate || active}
-          className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2.5 text-sm font-semibold text-[#101D37] disabled:opacity-60">
-          {addingTemplate ? "Adding…" : "Add standard 6 work packages"}
-        </button>}
+        {showTemplate && <>
+          <div role="radiogroup" aria-label="Work package template" className="flex flex-wrap gap-2">
+            {TEMPLATE_OPTIONS.map((option) => (
+              <button key={option.key} type="button" role="radio" aria-checked={template === option.key}
+                onClick={() => setTemplate(option.key)} disabled={addingTemplate || active}
+                className={`rounded-[10px] border px-3 py-2 text-left disabled:opacity-60 ${
+                  template === option.key
+                    ? "border-blue bg-[#EFF4FF]"
+                    : "border-[#EDEDF0] bg-white"}`}>
+                <span className="block text-sm font-semibold text-[#101D37]">{option.label}</span>
+                <span className="block text-xs text-[#667085]">{option.detail}</span>
+              </button>
+            ))}
+          </div>
+          <button type="button" onClick={() => void addTemplate()} disabled={addingTemplate || active}
+            className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2.5 text-sm font-semibold text-[#101D37] disabled:opacity-60">
+            {addingTemplate ? "Adding…" : template === "feasibility8"
+              ? "Add 8 work packages" : "Add standard 6 work packages"}
+          </button>
+        </>}
         <button type="button" onClick={() => void run()} disabled={runDisabled}
           className="rounded-[10px] bg-blue px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60">
           {active ? "Research running..." : pipeline ? "Run full research again" : "Run full research"}
@@ -381,7 +417,7 @@ export default function PipelinePanel({ projectId, workPackageCount, onChanged }
     </div>
 
     {workPackageCount === 0 && <p className="mt-3 text-sm text-[#667085]">
-      Add work packages first — the standard 6 above cover a feasibility study end to end — then run the full research.
+      Add work packages first — choose the 6 or the 8 above; both cover a feasibility study end to end — then run the full research.
     </p>}
     {pipeline && <p className="mt-3 flex flex-wrap items-center gap-2 text-sm text-[#667085]">
       <span>

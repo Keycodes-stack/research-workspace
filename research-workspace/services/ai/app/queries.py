@@ -15,14 +15,41 @@ import re
 from .retrieval.pipeline import search_query
 
 MAX_QUERIES = 6
+# Facet wording names the actual documents each category holds (standard designations,
+# datasheets, SPE/field papers, lifecycle-cost analyses): generic wording retrieves only
+# academic papers, which left the standards/manufacturer/industry/commercial radar at zero.
 _FACETS = (
     ("technical performance pressure temperature", "technical"),
-    ("standards qualification requirements", "standards"),
-    ("manufacturing production capacity suppliers", "manufacturing"),
-    ("cost lifecycle economic feasibility", "commercial"),
+    ("API 15S API 15SA ISO 14692 ISO 20144 DNV standards qualification", "standards"),
+    ("manufacturer datasheet supplier production capacity UAE localization", "manufacturing"),
+    ("lifecycle cost techno-economic analysis EIA World Bank commercial", "commercial"),
     ("risks limitations failure degradation", "risk"),
-    ("case study field performance", "industry"),
+    ("SPE OnePetro field trial case study operator experience", "industry"),
 )
+
+# One targeted query per source category, for category coverage searches. Free/legal
+# scholarly APIs only: these are keyword queries, never a paywall or licence bypass.
+CATEGORY_QUERIES = {
+    "academic": "technical performance pressure temperature corrosion",
+    "standards": "API 15S API 15SA ISO 14692 ISO 20144 DNV ASTM qualification standard",
+    "manufacturer": "manufacturer datasheet product specification supplier case study",
+    "industry": "SPE OnePetro field trial case study operator experience deployment",
+    "commercial": "lifecycle cost techno-economic analysis EIA World Bank market",
+}
+
+# Angle-specific wording the model is told to use, so its queries name the documents the
+# angle's categories hold instead of generic topic words.
+_ANGLE_QUERY_HINTS = {
+    "technical": "technical performance, pressure/temperature limits and failure mechanisms",
+    "standards": "named standards and qualification documents (API 15S, API 15SA, ISO 14692, "
+                 "ISO 20144, DNV, ASTM) and their qualification requirements",
+    "manufacturing": "manufacturer datasheets, product specifications, suppliers, production "
+                     "capacity and UAE/local manufacturing and supply chain",
+    "commercial": "cost and economics: lifecycle cost, techno-economic analysis, capex/opex, payback and market "
+                  "data (EIA, World Bank, IEA)",
+    "risk": "risks, limitations, failure modes and degradation",
+    "industry": "SPE/OnePetro field trials, case studies and operator experience",
+}
 _FACET_BY_LABEL = {label: facet for facet, label in _FACETS}
 _ANGLE_DESCRIPTIONS = {
     "core": "the core topic itself",
@@ -57,6 +84,12 @@ def wp_angles(title: str | None) -> list[str]:
         return ["synthesis"]
     if "literature" in text:
         return ["core", "technical"]
+    if "supply chain" in text or "localization" in text or "localisation" in text:
+        # UAE supply chain & localization: who can make/supply it locally, and what
+        # local content costs and requires.
+        return ["manufacturing", "commercial"]
+    if "standards" in text and "qualification" in text:
+        return ["standards", "risk"]
     if "risk" in text or "compliance" in text or "standards" in text or "qualification" in text:
         return ["standards", "risk"]
     if "manufacturing" in text or "supply" in text or "production" in text:
@@ -137,12 +170,12 @@ async def generate_queries(topic: str, llm=None, limit: int = MAX_QUERIES,
     if llm is None or not topic.strip() or labels == []:
         return fallback
     if labels is None:
-        cover = ("Cover different angles: technical performance, standards/qualification, "
-                 "manufacturing/supply, cost/economics, risks/limitations, and field case "
-                 "studies, where they fit the topic.")
+        cover = ("Cover different angles where they fit the topic: "
+                 + "; ".join(_ANGLE_QUERY_HINTS.values()) + ".")
     else:
         cover = ("Focus only on these angles: "
-                 + ", ".join(_ANGLE_DESCRIPTIONS[label] for label in labels)
+                 + "; ".join(_ANGLE_QUERY_HINTS.get(label, _ANGLE_DESCRIPTIONS[label])
+                             for label in labels)
                  + ". Do not write queries about other angles.")
     system = ("You write literature search queries. Reply with a JSON array of short keyword search "
               "queries only, no other text.")
@@ -163,6 +196,18 @@ async def generate_queries(topic: str, llm=None, limit: int = MAX_QUERIES,
         return queries or fallback
     except Exception:
         return fallback
+
+
+def category_queries(topic: str, categories: list[str] | None = None) -> list[tuple[str, str]]:
+    """One targeted query per source category: [(category, query)]. The core topic words
+    lead, then the category's document wording, so a standards search asks for API 15S /
+    ISO 14692 qualification documents rather than more academic papers. Pure."""
+    base = search_query(topic)
+    core = " ".join(base.split()[:8]) if base else topic.strip()
+    if not core:
+        return []
+    wanted = [c for c in (categories or list(CATEGORY_QUERIES)) if c in CATEGORY_QUERIES]
+    return [(category, f"{core} {CATEGORY_QUERIES[category]}") for category in wanted]
 
 
 def deterministic_queries_with_angles(topic: str, limit: int = MAX_QUERIES) -> list[tuple[str, str]]:

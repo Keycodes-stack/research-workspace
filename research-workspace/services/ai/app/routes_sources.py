@@ -18,6 +18,7 @@ from .ingest.service import build_session_sources, ingest_pdf
 from .retrieval.http import make_client
 from .retrieval.models import DiscoveryQuery, Origin, Paper, normalize_doi
 from .relevance import rerank_by_similarity
+from .categories import classify_source
 from .retrieval.pipeline import discover
 
 MIN_SOURCES_TO_SKIP = 10
@@ -294,6 +295,7 @@ async def ingest_selected(
             title=p.title, doi=doi, authors=p.authors, venue=p.venue, year=p.year,
             cited_by_count=p.cited_by_count, abstract=p.abstract, source_url=p.source_url,
             pdf_url=p.pdf_url, origin=p.origin,
+            category=classify_source(p.title, p.venue, p.source_url, p.abstract, p.origin),
         )))
 
     if to_ingest:
@@ -342,3 +344,42 @@ async def ingest_selected(
                 already_known=sum(1 for o in sources if o["status"] == "already_known"),
                 failed=len(skipped))
     return {"sources": sources, "skipped": skipped}
+
+
+# Knowledge Library across the caller's projects. Member-scoped like every other route:
+# without project_id it lists the library sources of every project the caller belongs
+# to (each row labelled with its project, never mixed); with ?project_id= only that
+# project's, and a project the caller is not a member of is a 404.
+knowledge_router = APIRouter(tags=["knowledge"])
+
+
+@knowledge_router.get("/knowledge/sources")
+async def knowledge_sources(project_id: UUID | None = None,
+                            user: UUID = Depends(require_user), pool=Depends(get_pool)):
+    if project_id is not None:
+        member = await pool.fetchval(
+            "SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2",
+            project_id, user)
+        if not member:
+            raise HTTPException(404, "project not found")
+    rows = await pool.fetch(
+        """SELECT s.id, s.project_id, p.name AS project_name, s.title, s.venue, s.year,
+                  s.doi, s.category, s.provider, s.source_url, s.origin::text AS origin,
+                  s.fulltext::text AS fulltext, s.filename, s.page_count, s.created_at,
+                  (SELECT count(*) FROM chunks c WHERE c.source_id=s.id) AS chunks
+           FROM sources s
+           JOIN projects p ON p.id = s.project_id
+           JOIN project_members m ON m.project_id = s.project_id AND m.user_id = $1
+           WHERE s.in_library AND ($2::uuid IS NULL OR s.project_id = $2)
+           ORDER BY p.name, s.created_at""",
+        user, project_id)
+    sources = []
+    for row in rows:
+        entry = dict(row)
+        entry["id"] = str(entry["id"])
+        entry["project_id"] = str(entry["project_id"])
+        entry["url"] = (f"https://doi.org/{entry['doi']}" if entry.get("doi")
+                        else entry.get("source_url"))
+        entry["created_at"] = entry["created_at"].isoformat() if entry.get("created_at") else None
+        sources.append(entry)
+    return {"sources": sources, "project_id": str(project_id) if project_id else None}

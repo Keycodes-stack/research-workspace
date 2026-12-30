@@ -10,6 +10,7 @@ import AssessmentCard from "@/components/v2/projects/AssessmentCard";
 import AttachmentGallery from "@/components/v2/projects/AttachmentGallery";
 import NewWorkPackage from "@/components/v2/projects/NewWorkPackage";
 import PipelinePanel from "@/components/v2/projects/PipelinePanel";
+import { CapabilitiesPanel, ResearchFlowPanel } from "@/components/v2/projects/ResearchFlow";
 import FinalDocumentPanel from "@/components/v2/projects/FinalDocument";
 import RefinementBar from "@/components/v2/projects/RefinementBar";
 import { GATE_STATUSES, STATUS_CLS, Stat, charterOf, dateLabel, priorityChip, projectText } from "@/components/v2/projects/overviewShared";
@@ -263,9 +264,13 @@ export default function ProjectOverview({ id }: { id: string }) {
             <Stat value={String(gates.length)} label="Decision Gates" />
           </section>
 
+          <ResearchFlowPanel projectId={id} question={text("objective")} refreshKey={finalDocKey} />
+
           <PipelinePanel projectId={id} workPackageCount={tasks === null ? null : tasks.length} onChanged={reloadAfterPipeline} />
 
           <FinalDocumentPanel projectId={id} refreshKey={finalDocKey} />
+
+          <CapabilitiesPanel projectId={id} refreshKey={finalDocKey} />
 
           <section className="rounded-[20px] border border-[#EDEDF0] bg-white p-5">
             <h2 className="text-lg font-semibold text-[#101D37]">Upcoming</h2>

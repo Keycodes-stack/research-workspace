@@ -44,7 +44,7 @@ from .relevance import normalize_title, rerank_by_similarity
 from .retrieval.pipeline import (
     REQUEST_WORDS, _WORD, normalize_providers, search_papers, search_papers_multi, search_query,
 )
-from .queries import generate_queries
+from .queries import CATEGORY_QUERIES, generate_queries
 from .suggestions import deterministic_suggestions
 import re
 
@@ -1438,6 +1438,8 @@ ONLINE_SEARCH_LIMIT = 50           # results requested, so 10 remain after skipp
 
 
 CATEGORY_BONUS = 0.02   # light ordering weight for a work package's preferred source categories
+CATEGORY_RESERVE_MAX = 3        # preferred-category places reserved in the picked papers
+CATEGORY_RESERVE_WINDOW = 0.07  # a reserved paper must be this close to the best relevance
 
 
 def top_by_api_relevance(papers: list, known_dois: set, known_titles: set, n: int = ONLINE_TOP_N,
@@ -1445,19 +1447,32 @@ def top_by_api_relevance(papers: list, known_dois: set, known_titles: set, n: in
     """The first n usable papers in relevance order (embedding similarity after rerank_by_similarity, else the
     APIs' own order): not already in the project, and with a PDF or an abstract to read. known_titles must
     already be normalize_title()d. Papers in a preferred category (the work package's angles) get a small
-    ordering bonus only: the relevance filter has already run, so no paper is kept or dropped by this."""
+    ordering bonus, and up to three preferred-category papers that are already close to the best relevance
+    are reserved a place: without the reserve, a standards/manufacturer/commercial paper that passed the
+    relevance filter was still crowded out of the top n by academic papers, so those categories stayed at
+    zero. The relevance filter itself is unchanged — a reserved paper must already have passed it and be
+    within CATEGORY_RESERVE_WINDOW of the best paper."""
     preferred = set(preferred_categories or [])
     bonus = lambda p: CATEGORY_BONUS if getattr(p, "category", None) in preferred else 0.0
-    out = []
+    usable = []
     for p in sorted(papers, key=lambda p: -(p.relevance + bonus(p))):  # stable: ties keep the APIs' order
         title = normalize_title(p.title)
         if (p.doi and p.doi in known_dois) or (title and title in known_titles) or not (p.pdf_url or p.abstract):
             continue
-        out.append(p)
-        if len(out) == n:
+        usable.append(p)
+    if not preferred or not usable:
+        return usable[:n]
+    best = max(p.relevance for p in usable)
+    reserved = [p for p in usable
+                if getattr(p, "category", None) in preferred
+                and p.relevance >= best - CATEGORY_RESERVE_WINDOW][:CATEGORY_RESERVE_MAX]
+    out = list(reserved)
+    for p in usable:
+        if len(out) >= n:
             break
-    return out
-
+        if p not in out:
+            out.append(p)
+    return out[:n]
 
 async def search_and_store(pool, s3, embedder, tokenizer, cfg, project_id, thread_id, search_text: str,
                            reuse_known: bool = False, llm=None, queries: list[str] | None = None,
@@ -1483,11 +1498,24 @@ async def search_and_store(pool, s3, embedder, tokenizer, cfg, project_id, threa
            FROM sources s WHERE s.project_id=$1""", project_id)
     # Only the project's selected providers search, and only its selected categories are kept
     # (None = the defaults: every search provider, every category).
-    found = await search_papers_multi(queries, contact_email=cfg.contact_email, limit=ONLINE_SEARCH_LIMIT,
+    # A wider merged pool than the old 50: with several targeted queries, the category
+    # papers (standards/manufacturer/commercial) were truncated away by score before the
+    # relevance rerank ever saw them.
+    found = await search_papers_multi(queries, contact_email=cfg.contact_email,
+                                      limit=max(ONLINE_SEARCH_LIMIT, 120),
                                       providers=providers, categories=categories)
     # Keyword relevance alone returns unrelated fields; keep only papers whose title+abstract
-    # actually match this search (falls back to the API order if embedding fails).
-    papers, reranked = await rerank_by_similarity(embedder, search_text, found.papers)
+    # actually match this search (falls back to the API order if embedding fails). The
+    # rerank text carries the work package's preferred-category document wording, so a
+    # standards datasheet is judged against a standards-aware topic, not only the generic
+    # objective — the similarity thresholds themselves are unchanged.
+    rerank_text = search_text
+    if preferred_categories:
+        hints = " ".join(CATEGORY_QUERIES[c] for c in preferred_categories
+                         if c in CATEGORY_QUERIES)
+        if hints:
+            rerank_text = f"{search_text} {hints}"
+    papers, reranked = await rerank_by_similarity(embedder, rerank_text, found.papers)
     reused = []
     if reuse_known:
         # "Online" sources: the APIs' top papers whatever the project has; papers already stored are reused as they are

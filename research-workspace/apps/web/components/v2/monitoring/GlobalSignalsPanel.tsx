@@ -6,12 +6,14 @@ import { api } from "@/lib/api";
 import type { MonitoringOverview } from "@/lib/types";
 import { V2 } from "@/lib/v2/routes";
 import {
-  ANGLE_LABEL, AssessmentChips, CATEGORY_LABEL, AngleBars, HeatStrip, RadarChart, Timeline,
+  ANGLE_LABEL, AssessmentChips, CATEGORY_LABEL, AngleBars, HeatStrip, PANEL_BTN, PANEL_CARD,
+  PANEL_CHIP, PANEL_CHIP_ACTIVE, PANEL_H2, PANEL_NOTE, PANEL_SELECT, RadarChart,
+  SignalAssessmentBlock, SourceTargets, Timeline,
 } from "./Radar";
 
-const chip = "rounded-full bg-[#F2F4F7] px-2.5 py-0.5 text-xs font-medium text-[#344054]";
-const card = "rounded-xl border border-[#E4E7EC] bg-white p-4 sm:p-5";
-const btn = "rounded-[10px] border border-[#D0D5DD] bg-white px-3 py-1.5 text-sm font-semibold text-[#344054] hover:bg-[#F2F4F7] disabled:opacity-50";
+const chip = PANEL_CHIP;
+const card = PANEL_CARD;
+const btn = PANEL_BTN;
 
 function gateSoon(target: string | null): string | null {
   if (!target) return null;
@@ -74,17 +76,17 @@ export default function GlobalSignalsPanel() {
   return (
     <div className="flex w-full flex-col gap-5">
       {error && (
-        <div className="rounded-xl border border-[#E4E7EC] bg-[#F9FAFB] px-3 py-2 text-sm text-[#344054]">
-          {error} <button type="button" className="ml-2 font-semibold" onClick={load}>Try again</button>
+        <div className={PANEL_NOTE}>
+          {error} <button type="button" className="ml-2 font-semibold text-blue" onClick={load}>Try again</button>
         </div>
       )}
       {checkMsg && (
-        <div className="rounded-xl border border-[#E4E7EC] bg-[#F9FAFB] px-3 py-2 text-sm text-[#344054]">{checkMsg}</div>
+        <div className={PANEL_NOTE}>{checkMsg}</div>
       )}
 
       <section className={card}>
         <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-base font-semibold text-[#101D37]">Evidence radar</h2>
+          <h2 className={PANEL_H2}>Evidence radar</h2>
           {data && <span className={chip}>{data.counts.unread} unread</span>}
           {data && <span className={chip}>{data.counts.total} signals</span>}
           {data && <span className={chip}>{data.counts.projects} projects</span>}
@@ -92,7 +94,7 @@ export default function GlobalSignalsPanel() {
           <label className="text-sm text-[#344054]">
             Project{" "}
             <select value={selected} onChange={(e) => setSelected(e.target.value)}
-              className="rounded-[10px] border border-[#D0D5DD] bg-white px-2 py-1.5 text-sm font-medium">
+              className={PANEL_SELECT}>
               <option value="all">All projects</option>
               {(data?.projects ?? []).map((p) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
@@ -121,10 +123,13 @@ export default function GlobalSignalsPanel() {
             </div>
           </div>
         </div>
+        <div className="mt-5 border-t border-[#EDEDF0] pt-4">
+          <SourceTargets counts={radar.sources} targets={data?.source_targets} />
+        </div>
       </section>
 
       <section className={card}>
-        <h2 className="text-base font-semibold text-[#101D37]">Projects</h2>
+        <h2 className={PANEL_H2}>Projects</h2>
         {data && data.projects.length === 0 ? (
           <p className="mt-3 text-sm text-[#667085]">No projects yet.</p>
         ) : data && (
@@ -133,7 +138,7 @@ export default function GlobalSignalsPanel() {
               const gate = data.gates?.[p.id];
               const soon = gate ? gateSoon(gate.target_date) : null;
               return (
-                <li key={p.id} className={`rounded-xl border p-4 ${soon ? "border-[#FDBA74] bg-[#FFFAEB]" : "border-[#EAECF0]"}`}>
+                <li key={p.id} className={`rounded-[14px] border border-[#EDEDF0] p-4 ${soon ? "bg-[#FFFAEB]" : "bg-white"}`}>
                   <Link href={`${V2}/projects/${p.slug || p.id}/monitoring`}
                     className="text-sm font-semibold text-[#101D37] no-underline hover:text-blue">
                     {p.name}
@@ -145,7 +150,7 @@ export default function GlobalSignalsPanel() {
                       {p.enabled === null ? "Monitoring not set up yet"
                         : p.enabled ? `Check every ${p.interval_hours} hours` : "Automatic check off"}
                     </span>
-                    {soon && <span className="rounded-full bg-[#FEF0C7] px-2.5 py-0.5 text-xs font-semibold text-[#B54708]">{soon}: {gate?.gate_name}</span>}
+                    {soon && <span className="rounded-md bg-[#FFFAEB] px-2 py-1 text-xs font-medium text-[#B54708]">{soon}: {gate?.gate_name}</span>}
                   </div>
                   <p className="mt-2 text-xs text-[#667085]">
                     {p.last_checked_at ? `Last checked ${new Date(p.last_checked_at).toLocaleString()}.` : "Not checked yet."}
@@ -164,15 +169,15 @@ export default function GlobalSignalsPanel() {
 
       <section className={card}>
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-base font-semibold text-[#101D37]">Signals</h2>
+          <h2 className={PANEL_H2}>Signals</h2>
           <span className="flex-1" />
           <button type="button" onClick={() => setOnlyUnread(!onlyUnread)}
-            className={onlyUnread ? `${chip} bg-[#EFF8FF] text-[#1849A9]` : chip}>
+            className={onlyUnread ? PANEL_CHIP_ACTIVE : chip}>
             Unread only
           </button>
           {["all", ...Object.keys(CATEGORY_LABEL)].map((c) => (
             <button key={c} type="button" onClick={() => setCategory(c)}
-              className={category === c ? `${chip} bg-[#EFF8FF] text-[#1849A9]` : chip}>
+              className={category === c ? PANEL_CHIP_ACTIVE : chip}>
               {c === "all" ? "All" : CATEGORY_LABEL[c]}
             </button>
           ))}
@@ -182,7 +187,7 @@ export default function GlobalSignalsPanel() {
             No signals yet. Use “Check for new evidence now” on a project above.
           </p>
         ) : (
-          <ul className="mt-3 flex flex-col divide-y divide-[#EAECF0]">
+          <ul className="mt-3 flex flex-col divide-y divide-[#EDEDF0]">
             {signals.map((s) => (
               <li key={s.id} className="flex flex-col gap-1 py-3">
                 <div className="flex flex-wrap items-center gap-2">
@@ -205,12 +210,7 @@ export default function GlobalSignalsPanel() {
                 ) : (
                   <span className="text-sm font-medium text-[#101D37]">{s.title}</span>
                 )}
-                {s.assessment ? (
-                  <>
-                    <p className="text-sm text-[#344054]">{s.assessment.summary}</p>
-                    {s.assessment.impact && <p className="text-sm text-[#667085]">Impact: {s.assessment.impact}</p>}
-                  </>
-                ) : s.detail && <p className="text-sm text-[#667085]">{s.detail}</p>}
+                <SignalAssessmentBlock assessment={s.assessment} detail={s.detail} />
               </li>
             ))}
           </ul>

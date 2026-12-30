@@ -10,6 +10,11 @@ from .access import check_role, project_for_user, role_in
 from .auth import require_user
 from .clients import get_pool
 from .deps import get_embedder, get_llms
+from .categories import SOURCE_TARGETS, category_progress
+from .insights import (
+    LIMITATION_CHALLENGES, boundary_status, knowledge_graph, panel_comparison_rows,
+    recommendation_out,
+)
 from .monitoring import LIMITATIONS_NOTE, check_project, decide, ensure_settings
 
 router = APIRouter(tags=["monitoring"])
@@ -37,6 +42,87 @@ def _out(row) -> dict:
     return d
 
 
+_SECTION_KEYS = {
+    "research report": "research_report",
+    "material comparison": "material_comparison",
+    "composite vs carbon steel comparison": "material_comparison",
+    "manufacturing assessment": "manufacturing",
+    "manufacturing": "manufacturing",
+    "financial assessment": "financial",
+    "financial": "financial",
+    "risk register": "risk_register",
+    "risks": "risk_register",
+    "decision report": "decision",
+    "decision": "decision",
+    "recommendation": "decision",
+    "monitoring dashboard": "monitoring",
+    "monitoring": "monitoring",
+    "limitations & evidence gaps": "limitations",
+    "limitations": "limitations",
+    "evidence index": "evidence_index",
+    "evidence": "evidence_index",
+    "feasibility": "research_report",
+}
+
+
+def parse_final_document(text: str | None) -> dict:
+    """The stored final document (Markdown) as labelled deliverable sections, so the
+    frontend renders research_report / material_comparison / manufacturing / financial /
+    risk_register / decision / monitoring / limitations / evidence_index directly.
+    Unknown sections are kept under "sections". Pure."""
+    import re
+    sections: dict[str, str] = {}
+    extra: list[dict] = []
+    if not text:
+        return sections
+    parts = re.split(r"(?m)^##\s+", text)
+    for part in parts[1:]:
+        heading, _, body = part.partition("\n")
+        key = _SECTION_KEYS.get(heading.strip().lower())
+        if key and key not in sections:
+            sections[key] = body.strip()
+        elif heading.strip():
+            extra.append({"title": heading.strip(), "body": body.strip()})
+    if extra:
+        sections["sections"] = extra
+    return sections
+
+
+async def _panel_rows(pool, pid) -> list[dict]:
+    """Panel-of-models comparison rows for every work package, from stored runs."""
+    runs = await pool.fetch(
+        """SELECT t.id AS task_id, w.code, w.title, r.model_a, r.model_b, r.disagreement,
+                  r.statement
+           FROM tasks t JOIN work_packages w ON w.id = t.work_package_id
+           LEFT JOIN evidence_runs r ON r.task_id = t.id
+           WHERE t.project_id = $1 AND t.kind = 'research'
+           ORDER BY COALESCE(CAST(substring(w.code FROM 'WP-([0-9]+)$') AS INT), 999999),
+                    t.created_at""", pid)
+    items = await pool.fetch(
+        """SELECT task_id, claim_text, status, confirmed, found_by FROM evidence_items
+           WHERE project_id = $1 ORDER BY seq""", pid)
+    by_task: dict[str, list[dict]] = {}
+    for item in items:
+        by_task.setdefault(str(item["task_id"]), []).append(dict(item))
+    rows = []
+    for run in runs:
+        for row in panel_comparison_rows(dict(run), by_task.get(str(run["task_id"]), [])):
+            rows.append({"work_package": run["title"], "code": run["code"], **row})
+    return rows
+
+
+async def _final_document_out(pool, pid, report: dict | None) -> dict | None:
+    """The final document as an object: labelled sections parsed from the stored
+    Markdown, the recommendation, and the panel-of-models comparison rows."""
+    if report is None:
+        return None
+    document = parse_final_document(report.get("final_document"))
+    document["recommendation"] = report.get("recommendation")
+    document["model_comparison"] = await _panel_rows(pool, pid)
+    document.setdefault("limitations", LIMITATIONS_NOTE)
+    return document
+
+
 class SettingsIn(BaseModel):
     enabled: bool | None = None
     interval_hours: int | None = Field(default=None, ge=1, le=720)
@@ -57,13 +143,17 @@ async def monitoring_overview(user: UUID = Depends(require_user), pool=Depends(g
         """SELECT p.id, p.name, p.slug,
                   count(s.id) FILTER (WHERE s.status='unread') AS unread,
                   count(s.id) AS total,
-                  pm.enabled, pm.interval_hours, pm.last_checked_at, pm.next_check_at
+                  pm.enabled, pm.interval_hours, pm.last_checked_at, pm.next_check_at,
+                  dr.recommendation AS recommendation
            FROM projects p
            JOIN project_members m ON m.project_id = p.id AND m.user_id = $1
            LEFT JOIN evidence_signals s ON s.project_id = p.id
            LEFT JOIN project_monitoring pm ON pm.project_id = p.id
+           LEFT JOIN LATERAL (SELECT recommendation FROM decision_reports
+                              WHERE project_id = p.id
+                              ORDER BY created_at DESC LIMIT 1) dr ON TRUE
            GROUP BY p.id, p.name, p.slug, pm.enabled, pm.interval_hours,
-                    pm.last_checked_at, pm.next_check_at
+                    pm.last_checked_at, pm.next_check_at, dr.recommendation
            ORDER BY unread DESC, p.name""", user)
     signals = await pool.fetch(
         """SELECT s.*, p.name AS project_name, p.slug AS project_slug
@@ -115,11 +205,19 @@ async def monitoring_overview(user: UUID = Depends(require_user), pool=Depends(g
                          {"gate_name": r["gate_name"],
                           "target_date": str(r["target_date"]) if r["target_date"] else None,
                           "status": r["status"]})
+    for entry in radar.values():
+        entry["category_progress"] = category_progress(entry.get("sources") or {})
+    projects_out = []
+    for r in projects:
+        entry = _out(r)
+        entry["recommendation"] = recommendation_out(entry.get("recommendation"))
+        projects_out.append(entry)
     return {
-        "projects": [_out(r) for r in projects],
+        "projects": projects_out,
         "signals": [_out(r) for r in signals],
         "radar": radar,
         "gates": gates,
+        "source_targets": SOURCE_TARGETS,
         "counts": {
             "unread": sum(r["unread"] for r in projects),
             "total": sum(r["total"] for r in projects),
@@ -161,6 +259,9 @@ async def monitoring_dashboard(project=Depends(project_for_user), pool=Depends(g
         "counts": dict(counts),
         "signals_by_day": [{"day": str(r["day"]), "count": r["n"]} for r in by_day],
         "source_categories": {r["category"]: r["n"] for r in categories},
+        "source_targets": SOURCE_TARGETS,
+        "category_progress": category_progress(
+            {r["category"]: r["n"] for r in categories}),
         "gates": [{"gate_name": r["gate_name"],
                    "target_date": str(r["target_date"]) if r["target_date"] else None,
                    "status": r["status"]} for r in gates],
@@ -213,7 +314,11 @@ async def latest_decision(project=Depends(project_for_user), pool=Depends(get_po
     row = await pool.fetchrow(
         """SELECT * FROM decision_reports WHERE project_id=$1 ORDER BY created_at DESC LIMIT 1""",
         project["id"])
-    return {"report": _out(row) if row else None, "limitations_note": LIMITATIONS_NOTE}
+    report = _out(row) if row else None
+    return {"report": report, "limitations_note": LIMITATIONS_NOTE,
+            "recommendation": recommendation_out(report.get("recommendation") if report else None),
+            "final_document": await _final_document_out(pool, project["id"], report),
+            "limitations": list(LIMITATION_CHALLENGES)}
 
 
 @router.post("/projects/{project_id}/decision/generate")
@@ -238,7 +343,10 @@ async def generate_decision(project=Depends(project_for_user), user: UUID = Depe
         """INSERT INTO decision_reports (project_id, recommendation, summary, risks, evidence_ids)
            VALUES ($1, $2, $3, $4::jsonb, $5::uuid[]) RETURNING *""",
         pid, recommendation, summary, json.dumps(risks), [i["id"] for i in items])
-    return {"report": _out(row), "limitations_note": LIMITATIONS_NOTE}
+    report = _out(row)
+    return {"report": report, "limitations_note": LIMITATIONS_NOTE,
+            "recommendation": recommendation_out(report.get("recommendation")),
+            "final_document": await _final_document_out(pool, pid, report)}
 
 
 @router.post("/projects/{project_id}/decision/{report_id}/approve")
@@ -251,4 +359,48 @@ async def approve_decision(report_id: UUID, project=Depends(project_for_user),
            WHERE id=$1 AND project_id=$2 RETURNING *""", report_id, project["id"], user)
     if row is None:
         raise HTTPException(404, "decision report not found")
-    return {"report": _out(row), "limitations_note": LIMITATIONS_NOTE}
+    report = _out(row)
+    return {"report": report, "limitations_note": LIMITATIONS_NOTE,
+            "recommendation": recommendation_out(report.get("recommendation")),
+            "final_document": await _final_document_out(pool, project["id"], report)}
+
+
+@router.get("/projects/{project_id}/panel-comparison")
+async def panel_comparison(project=Depends(project_for_user), pool=Depends(get_pool)):
+    """Panel-of-models comparison rows per work package, from the stored evidence runs
+    (model_a/model_b/judge/disagreement) — topic/failure mechanism, each model's claim,
+    evidence status and the action it needs."""
+    rows = await _panel_rows(pool, project["id"])
+    return {"rows": rows, "model_comparison": rows}
+
+
+@router.get("/projects/{project_id}/knowledge-graph")
+async def project_knowledge_graph(project=Depends(project_for_user), pool=Depends(get_pool)):
+    """Linked entities from what the project holds: materials/technologies,
+    studies/sources, manufacturers, findings and work packages."""
+    pid = project["id"]
+    sources = await pool.fetch(
+        """SELECT id, title, abstract, venue, year, doi, source_url, category
+           FROM sources WHERE project_id=$1 ORDER BY created_at""", pid)
+    findings = await pool.fetch(
+        """SELECT i.id, i.seq, i.claim_text, i.quote, i.status, i.confirmed, i.source_id,
+                  i.technology, i.operating_conditions, i.limitations, w.title AS wp_title
+           FROM evidence_items i JOIN tasks t ON t.id = i.task_id
+           LEFT JOIN work_packages w ON w.id = t.work_package_id
+           WHERE i.project_id=$1 ORDER BY i.seq""", pid)
+    packages = await pool.fetch(
+        "SELECT code, title FROM work_packages WHERE project_id=$1 ORDER BY code", pid)
+    return knowledge_graph([dict(r) for r in sources], [dict(r) for r in findings],
+                           [dict(r) for r in packages])
+
+
+@router.get("/projects/{project_id}/boundaries")
+async def project_boundaries(project=Depends(project_for_user), pool=Depends(get_pool)):
+    """Operating-boundary evidence status (pressure, temperature, fluid composition,
+    H2S/CO2, diameter, service life, standards, UAE infrastructure) from the findings."""
+    findings = await pool.fetch(
+        """SELECT seq, claim_text, quote, status, confirmed, technology,
+                  operating_conditions, limitations
+           FROM evidence_items WHERE project_id=$1 ORDER BY seq""", project["id"])
+    return {"boundaries": boundary_status([dict(r) for r in findings]),
+            "limitations": list(LIMITATION_CHALLENGES)}

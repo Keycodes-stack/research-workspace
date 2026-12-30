@@ -48,6 +48,11 @@ const STANDARD_WORKSTREAMS: { name: string; output: string }[] = [
   { name: "Risk & Compliance Assessment", output: "Key risks, standards and compliance requirements, with mitigations." },
   { name: "Decision & Monitoring", output: "Go / no-go recommendation and the signals to keep watching." },
 ];
+/** The two extra packages of the 8-package set, on top of the standard 6. */
+const EXTENDED_WORKSTREAMS: { name: string; output: string }[] = [
+  { name: "Standards & Qualification", output: "Applicable standards, qualification tests and what passing them requires." },
+  { name: "UAE Supply Chain & Localization", output: "UAE suppliers, local manufacturing options and localization requirements." },
+];
 const inputClass = "w-full rounded-[10px] border border-[#EDEDF0] bg-white px-3 py-2.5 text-sm text-[#101D37] outline-none transition focus:border-blue focus:ring-2 focus:ring-blue/10";
 const labelClass = "mb-1.5 block text-sm font-medium text-[#344054]";
 
@@ -355,10 +360,10 @@ export default function NewProjectFlow() {
   };
   /** Fill in the standard 6 feasibility workstreams. Workstreams already named are kept exactly
       as they are; only the missing standard ones are added, and blank rows make way for them. */
-  const useStandardWorkstreams = () => {
+  const useStandardWorkstreams = (extended = false) => {
     const named = draft.workstreams.filter((w) => w.name.trim());
     const have = new Set(named.map((w) => w.name.trim().toLowerCase()));
-    const added = STANDARD_WORKSTREAMS
+    const added = (extended ? [...STANDARD_WORKSTREAMS, ...EXTENDED_WORKSTREAMS] : STANDARD_WORKSTREAMS)
       .filter((s) => !have.has(s.name.toLowerCase()))
       .map((s) => ({ name: s.name, department: "", team: "", output: s.output, owner: "", reviewer: "", start: "", due: "", dependencies: "" }));
     update("workstreams", [...named, ...added].slice(0, ROW_LIMITS.workstreams.max));
@@ -582,10 +587,13 @@ export default function NewProjectFlow() {
       <option value="">Select…</option>{options.map((x) => <option key={x}>{x}</option>)}</select>
   </Field>;
 
-  /** Sponsor or lead chosen from the people directory; the name is kept alongside the id for display and export. */
-  const choosePerson = (idKey: "sponsor_id" | "lead_id", nameKey: "sponsor" | "lead", id: string) => {
+  /** Sponsor or lead chosen from the people directory; the name is kept alongside the id for display and export.
+      A person who was just added is passed by name: `people` state has not caught up yet in that
+      same tick, so looking the new id up there found nobody and blanked draft.lead — which then
+      failed validation with "Name an accountable project lead" even though a lead was selected. */
+  const choosePerson = (idKey: "sponsor_id" | "lead_id", nameKey: "sponsor" | "lead", id: string, knownName?: string) => {
     update(idKey, id);
-    update(nameKey, people.find((p) => p.id === id)?.full_name ?? "");
+    update(nameKey, knownName ?? people.find((p) => p.id === id)?.full_name ?? "");
   };
   const saveNewPerson = async () => {
     setPersonError("");
@@ -597,7 +605,7 @@ export default function NewProjectFlow() {
       const person: Person = { id: created.id, full_name: created.full_name, email: newPerson.email || null,
         department: newPerson.department || null, job_title: newPerson.job_title || null, active: true };
       setPeople((old) => [...old, person].sort((a, b) => a.full_name.localeCompare(b.full_name)));
-      if (addingPerson) choosePerson(addingPerson, addingPerson === "sponsor_id" ? "sponsor" : "lead", person.id);
+      if (addingPerson) choosePerson(addingPerson, addingPerson === "sponsor_id" ? "sponsor" : "lead", person.id, person.full_name);
       setAddingPerson(null);
       setNewPerson({ full_name: "", department: "", job_title: "", email: "" });
     } catch (e) {
@@ -651,7 +659,7 @@ export default function NewProjectFlow() {
     </div>;
     if (at === 2) return <div className="flex flex-col gap-6">
       <div className="grid gap-4 md:grid-cols-2"><Field label="Research mode"><p className="py-2.5 text-sm text-[#101D37]">Open discovery · searches scholarly sources</p></Field>{selectField("approach", "Delivery approach", SPEC_OPTIONS.approach)}{selectField("reporting", "Reporting frequency", SPEC_OPTIONS.reporting)}{field("budget", "Indicative budget", false, "number")}{selectField("currency", "Currency", SPEC_OPTIONS.currency)}{field("resources", "Resource assumptions", true)}</div>
-      <div className="rounded-[14px] border border-[#EDEDF0] p-4"><div className="mb-3 flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-semibold text-[#101D37]">Workstreams</h3><p className="text-xs text-[#667085]">Each workstream becomes a draft research package. The standard 6 cover a feasibility study end to end — edit or remove any of them.</p></div><div className="flex flex-wrap gap-2"><button type="button" onClick={useStandardWorkstreams} className="rounded-lg border border-[#EDEDF0] px-3 py-2 text-sm font-medium">Use standard 6 work packages</button><button type="button" onClick={() => update("workstreams", [...draft.workstreams, { name: "", department: "", team: "", output: "", owner: "", reviewer: "", start: "", due: "", dependencies: "" }])} className="rounded-lg border border-[#EDEDF0] px-3 py-2 text-sm font-medium">+ Add workstream</button></div></div>
+      <div className="rounded-[14px] border border-[#EDEDF0] p-4"><div className="mb-3 flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-semibold text-[#101D37]">Workstreams</h3><p className="text-xs text-[#667085]">Each workstream becomes a draft research package. Choose 6 work packages, or 8 with Standards &amp; Qualification + UAE Supply Chain &amp; Localization — edit or remove any of them.</p></div><div className="flex flex-wrap gap-2"><button type="button" onClick={() => useStandardWorkstreams(false)} className="rounded-[10px] border border-[#EDEDF0] bg-white px-3 py-2 text-sm font-semibold text-[#101D37]">Use 6 work packages</button><button type="button" onClick={() => useStandardWorkstreams(true)} className="rounded-[10px] border border-[#EDEDF0] bg-white px-3 py-2 text-sm font-semibold text-[#101D37]">Use 8 work packages (with Standards &amp; Qualification + UAE Supply Chain &amp; Localization)</button><button type="button" onClick={() => update("workstreams", [...draft.workstreams, { name: "", department: "", team: "", output: "", owner: "", reviewer: "", start: "", due: "", dependencies: "" }])} className="rounded-lg border border-[#EDEDF0] px-3 py-2 text-sm font-medium">+ Add workstream</button></div></div>
         {draft.workstreams.map((w, i) => <div key={i} className="mb-4 grid gap-3 border-t border-[#EDEDF0] pt-4 md:grid-cols-2">{(["name", "department", "team", "output", "owner", "reviewer", "start", "due", "dependencies"] as const).map((k) => { const label = k === "name" ? `Workstream ${i + 1}` : `Workstream ${i + 1} ${k === "start" ? "start date" : k === "due" ? "due date" : k}`; return <Field key={k} label={label} suggested={aiTagged("workstreams") && !isBlankValue(w[k])} required={k === "name" || k === "owner" || k === "output"}>{k === "team"
   ? <ChoiceInput label={label} value={w[k]} options={draft.teams} addLabel="+ Add new team…"
       onChange={(v) => update("workstreams", draft.workstreams.map((x, j) => j === i ? { ...x, team: v } : x))}

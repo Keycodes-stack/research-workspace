@@ -265,8 +265,10 @@ def test_deterministic_final_document_sections_and_evidence():
                 for i, (t, _b) in enumerate(STANDARD_WORK_PACKAGES, start=1)]
     doc = deterministic_final_document(draft, items, packages,
                                        [{"title": "Commercial & Economic Analysis", "status": "failed"}])
-    for section in ("## Feasibility", "## Composite vs carbon steel comparison",
-                    "## Risks", "## Recommendation", "## Evidence", "## Limitations"):
+    for section in ("## Research report", "## Material comparison",
+                    "## Manufacturing assessment", "## Financial assessment",
+                    "## Risk register", "## Decision report", "## Monitoring dashboard",
+                    "## Limitations & evidence gaps", "## Evidence index"):
         assert section in doc
     assert "Evidence 001" in doc and "https://doi.org/10.1000/xyz" in doc
     assert str(items[0]["id"]) in doc

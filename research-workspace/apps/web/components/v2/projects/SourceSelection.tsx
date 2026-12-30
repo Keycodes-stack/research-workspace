@@ -21,7 +21,7 @@ export const SOURCE_PROVIDERS: { id: string; label: string; hint?: string }[] = 
   { id: "unpaywall", label: "Unpaywall", hint: "open-access PDFs" },
 ];
 
-const calmNote = "rounded-[12px] border border-[#E4E7EC] bg-[#F9FAFB] px-3 py-2 text-sm text-[#344054]";
+const calmNote = "rounded-[10px] border border-[#EDEDF0] bg-[#FAFAFA] px-3 py-2 text-sm text-[#344054]";
 
 /**
  * Which sources this project's research may use: categories and providers, saved on the
@@ -132,9 +132,9 @@ export default function SourceSelection({ projectId }: { projectId: string }) {
       <span className="text-sm text-[#667085]">
         Selected: {categories.length} of {SOURCE_CATEGORIES.length} categories · {providers.length} of {SOURCE_PROVIDERS.length} providers.
         Papers read for this project appear in its{" "}
-        <Link href={`${V2}/projects/${projectId}/evidence`} className="font-medium text-blue no-underline hover:underline">Evidence</Link>
+        <Link href={`${V2}/projects/${projectId}/evidence`} className="font-medium text-blue no-underline">Evidence</Link>
         {" "}and the{" "}
-        <Link href={`${V2}/knowledge`} className="font-medium text-blue no-underline hover:underline">Knowledge Library</Link>.
+        <Link href={`${V2}/knowledge`} className="font-medium text-blue no-underline">Knowledge Library</Link>.
       </span>
     </div>
     {note && <p className={`${calmNote} mt-3`}>

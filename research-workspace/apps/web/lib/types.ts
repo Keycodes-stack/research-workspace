@@ -26,6 +26,14 @@ export interface SourceRow {
   category?: string; provider?: string | null; venue?: string | null; source_url?: string | null;
 }
 export type SourceCategory = "academic" | "standards" | "industry" | "manufacturer" | "commercial";
+/** Per-category source-count targets (min–max) the monitoring overview reports against.
+    The server may send them; until it does the UI falls back to its own constants. */
+export type SourceTargets = Partial<Record<SourceCategory,
+  { min: number; max: number } | [number, number]>>;
+/** One Knowledge Library source row; project fields are present when the server scopes it. */
+export type KnowledgeSource = SourceRow & {
+  project_id?: string | null; project_name?: string | null; created_at?: string | null;
+};
 export type SignalAssessment = {
   summary: string; impact: string | null;
   severity: "high" | "medium" | "low";
@@ -54,6 +62,8 @@ export type MonitoringDashboard = {
   counts: { unread: number; total: number; last_7_days: number };
   signals_by_day: { day: string; count: number }[];
   source_categories: Record<string, number>;
+  /** Per-category source targets, when the server sends them (UI constants otherwise). */
+  source_targets?: SourceTargets | null;
   gates?: DecisionGateInfo[];
   affected_findings?: Record<string, {
     id: string; claim_text: string; technology: string | null;
@@ -73,6 +83,8 @@ export type MonitoringOverview = {
   counts: { unread: number; total: number; projects: number };
   radar?: Record<string, ProjectRadar>;
   gates?: Record<string, DecisionGateInfo>;
+  /** Per-category source targets, when the server sends them (UI constants otherwise). */
+  source_targets?: SourceTargets | null;
 };
 /** The final judge document: the closing feasibility write-up the pipeline leaves behind.
     Every field is optional — the view renders what arrived and falls back to the report
@@ -86,7 +98,26 @@ export interface FinalDocument {
   evidence_links?: (string | { label?: string; title?: string; url?: string })[] | null;
   limitations?: string | null;
   sections?: { title?: string; heading?: string; body?: string; text?: string }[] | null;
+  /** Deliverable-labelled sections, when the server sends them under these names.
+      The view falls back to feasibility/comparison/risks above for older documents. */
+  research_report?: string | null;
+  material_comparison?: string | null;
+  manufacturing?: string | null;
+  financial?: string | null;
+  risk_register?: string | { risk: string; detail?: string; severity?: string }[] | null;
+  decision?: string | null;
+  monitoring?: string | null;
+  evidence_index?: string | null;
+  /** Panel-of-models comparison rows, when the server sends them. */
+  model_comparison?: ModelComparisonRow[] | null;
 }
+/** One panel-of-models comparison row: a topic, what each model said, evidence status. */
+export type ModelComparisonRow = {
+  topic: string;
+  model_a: string;
+  model_b: string;
+  evidence_status: string;
+};
 export type DecisionReport = {
   id: string; recommendation: "go" | "conditional_go" | "no_go"; summary: string;
   risks: { risk: string; detail: string; severity: string }[];
@@ -455,6 +486,9 @@ export interface PipelineStep {
       {stage, label} from the server, or a number/stage key. Null/absent when it has not
       started — the panel then derives the stage from the step status. */
   current_stage?: number | string | { stage: number; label?: string } | null;
+  /** Panel-of-models comparison rows for this step, when the server sends them.
+      Until then the UI derives rows from the two models' stored claims. */
+  comparison?: ModelComparisonRow[] | null;
 }
 export interface PipelineRun {
   id: string;

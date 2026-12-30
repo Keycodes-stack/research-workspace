@@ -4,16 +4,15 @@ import { useCallback, useEffect, useState } from "react";
 import { FinalDocumentView } from "@/components/v2/projects/FinalDocument";
 import { api } from "@/lib/api";
 import type { DecisionReport, FinalDocument, MonitoringDashboard } from "@/lib/types";
-import { ANGLE_LABEL, AssessmentChips, AngleBars, HeatStrip, RadarChart, Timeline } from "./Radar";
+import {
+  ANGLE_LABEL, AssessmentChips, AngleBars, CATEGORY_LABEL, HeatStrip, PANEL_BTN, PANEL_BTN_PRIMARY,
+  PANEL_CARD, PANEL_CHIP, PANEL_CHIP_ACTIVE, PANEL_H2, PANEL_NOTE, RadarChart,
+  SignalAssessmentBlock, SourceTargets, Timeline,
+} from "./Radar";
 
-const CATEGORY_LABEL: Record<string, string> = {
-  academic: "Academic", standards: "Standards", industry: "Industry",
-  manufacturer: "Manufacturer", commercial: "Commercial",
-};
-
-const chip = "rounded-full bg-[#F2F4F7] px-2.5 py-0.5 text-xs font-medium text-[#344054]";
-const btn = "rounded-[10px] border border-[#D0D5DD] bg-white px-3 py-1.5 text-sm font-semibold text-[#344054] hover:bg-[#F2F4F7] disabled:opacity-50";
-const card = "rounded-xl border border-[#E4E7EC] bg-white p-4";
+const chip = PANEL_CHIP;
+const btn = PANEL_BTN;
+const card = PANEL_CARD;
 
 export default function MonitoringPanel({ id }: { id: string }) {
   const [data, setData] = useState<MonitoringDashboard | null>(null);
@@ -48,14 +47,14 @@ export default function MonitoringPanel({ id }: { id: string }) {
   return (
     <div className="flex w-full flex-col gap-5">
       {error && (
-        <div className="rounded-xl border border-[#E4E7EC] bg-[#F9FAFB] px-3 py-2 text-sm text-[#344054]">
-          {error} <button type="button" className="ml-2 font-semibold" onClick={load}>Try again</button>
+        <div className={PANEL_NOTE}>
+          {error} <button type="button" className="ml-2 font-semibold text-blue" onClick={load}>Try again</button>
         </div>
       )}
 
       <section className={card}>
         <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-base font-semibold text-[#101D37]">Evidence monitoring</h2>
+          <h2 className={PANEL_H2}>Evidence monitoring</h2>
           {data && <span className={chip}>{data.counts.unread} unread</span>}
           {data && <span className={chip}>{data.counts.last_7_days} new in 7 days</span>}
           <span className="flex-1" />
@@ -75,11 +74,9 @@ export default function MonitoringPanel({ id }: { id: string }) {
         <p className="mt-1 text-sm text-[#667085]">
           New evidence creates a review signal only. It never changes findings or the decision by itself.
         </p>
-        {data && Object.keys(data.source_categories).length > 0 && (
-          <div className="mt-3 flex flex-wrap gap-2">
-            {Object.entries(data.source_categories).map(([k, n]) => (
-              <span key={k} className={chip}>{CATEGORY_LABEL[k] ?? k}: {n} sources</span>
-            ))}
+        {data && (
+          <div className="mt-4 border-t border-[#EDEDF0] pt-4">
+            <SourceTargets counts={data.source_categories} targets={data.source_targets} />
           </div>
         )}
         {data && data.signals_by_day.length > 0 && (
@@ -91,12 +88,12 @@ export default function MonitoringPanel({ id }: { id: string }) {
 
       {data && (
         <section className={card}>
-          <h2 className="text-base font-semibold text-[#101D37]">Evidence radar</h2>
+          <h2 className={PANEL_H2}>Evidence radar</h2>
           {(data.gates ?? []).map((g, i) => {
             const days = g.target_date
               ? Math.ceil((new Date(g.target_date).getTime() - Date.now()) / 86400000) : null;
             return days !== null && days <= 30 && g.status === "Pending" ? (
-              <p key={i} className="mt-2 rounded-lg bg-[#FFFAEB] px-3 py-2 text-sm font-medium text-[#B54708]">
+              <p key={i} className="mt-2 rounded-[10px] bg-[#FFFAEB] px-3 py-2 text-sm font-medium text-[#B54708]">
                 Decision gate {days < 0 ? "date passed" : `in ${days} day${days === 1 ? "" : "s"}`}: {g.gate_name}
                 {data.counts.unread > 0 ? ` — ${data.counts.unread} unread signal(s) to review before it.` : ""}
               </p>
@@ -132,11 +129,11 @@ export default function MonitoringPanel({ id }: { id: string }) {
 
       <section className={card}>
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-base font-semibold text-[#101D37]">Signals</h2>
+          <h2 className={PANEL_H2}>Signals</h2>
           <span className="flex-1" />
           {["all", ...Object.keys(CATEGORY_LABEL)].map((c) => (
             <button key={c} type="button" onClick={() => setCategory(c)}
-              className={category === c ? `${chip} bg-[#EFF8FF] text-[#1849A9]` : chip}>
+              className={category === c ? PANEL_CHIP_ACTIVE : chip}>
               {c === "all" ? "All" : CATEGORY_LABEL[c]}
             </button>
           ))}
@@ -144,7 +141,7 @@ export default function MonitoringPanel({ id }: { id: string }) {
         {signals.length === 0 ? (
           <p className="mt-3 text-sm text-[#667085]">No signals yet. Run a check to look for new evidence.</p>
         ) : (
-          <ul className="mt-3 flex flex-col divide-y divide-[#EAECF0]">
+          <ul className="mt-3 flex flex-col divide-y divide-[#EDEDF0]">
             {signals.map((s) => (
               <li key={s.id} className="flex flex-col gap-1 py-3">
                 <div className="flex flex-wrap items-center gap-2">
@@ -163,18 +160,13 @@ export default function MonitoringPanel({ id }: { id: string }) {
                 ) : (
                   <span className="text-sm font-medium text-[#101D37]">{s.title}</span>
                 )}
-                {s.assessment ? (
-                  <>
-                    <p className="text-sm text-[#344054]">{s.assessment.summary}</p>
-                    {s.assessment.impact && <p className="text-sm text-[#667085]">Impact: {s.assessment.impact}</p>}
-                  </>
-                ) : s.detail && <p className="text-sm text-[#667085]">{s.detail}</p>}
+                <SignalAssessmentBlock assessment={s.assessment} detail={s.detail} />
                 {s.affected_item_ids.length > 0 && data?.affected_findings && (
                   <ul className="mt-1 flex flex-col gap-1">
                     {s.affected_item_ids.map((fid) => {
                       const f = data.affected_findings?.[fid];
                       return f ? (
-                        <li key={fid} className="rounded-lg bg-[#F9FAFB] px-3 py-2 text-xs text-[#344054]">
+                        <li key={fid} className="rounded-[10px] border border-[#EDEDF0] bg-[#FAFAFA] px-3 py-2 text-xs text-[#344054]">
                           <span className="font-semibold">Finding:</span> {f.claim_text}
                           {f.technology && <> · {f.technology}</>}
                           {f.operating_conditions && <> · {f.operating_conditions}</>}
@@ -202,7 +194,7 @@ export default function MonitoringPanel({ id }: { id: string }) {
 
       <section className={card}>
         <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-base font-semibold text-[#101D37]">Final judge document</h2>
+          <h2 className={PANEL_H2}>Final judge document</h2>
           <span className="flex-1" />
           <button type="button" className={btn} disabled={busy !== null}
             onClick={() => act("gen", async () => {
@@ -214,7 +206,7 @@ export default function MonitoringPanel({ id }: { id: string }) {
             {busy === "gen" ? "Generating..." : "Generate from approved findings"}
           </button>
           {report && report.status === "draft" && (
-            <button type="button" className={btn} disabled={busy !== null}
+            <button type="button" className={PANEL_BTN_PRIMARY} disabled={busy !== null}
               onClick={() => act("approve", async () => {
                 const d = await api.decisionApprove(id, report.id);
                 setReport(d.report);

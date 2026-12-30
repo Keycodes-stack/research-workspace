@@ -105,6 +105,47 @@ async def assess_signal(llms, project_name: str, objective: str, paper,
     return None
 
 
+BACKFILL_LIMIT = 50  # unassessed signals assessed per check, oldest first
+
+
+async def backfill_assessments(pool, project_id: UUID, llms, project_name: str,
+                               objective: str, items: list[dict]) -> dict:
+    """Assess signals stored without a model assessment (older checks capped assessment
+    at 10, and a model outage leaves signals unassessed). Every unassessed signal is
+    tried, oldest first, up to BACKFILL_LIMIT per check so one check stays bounded;
+    the rest are retried on the next check. A failure leaves the signal unassessed,
+    never marked assessed. Returns {backfilled, unassessed_remaining}."""
+    if not llms:
+        remaining = await pool.fetchval(
+            "SELECT count(*) FROM evidence_signals WHERE project_id=$1 AND assessment IS NULL",
+            project_id)
+        return {"backfilled": 0, "unassessed_remaining": remaining or 0}
+    rows = await pool.fetch(
+        """SELECT id, title, detail, affected_item_ids FROM evidence_signals
+           WHERE project_id=$1 AND assessment IS NULL ORDER BY created_at LIMIT $2""",
+        project_id, BACKFILL_LIMIT)
+    by_id = {str(i["id"]): i for i in items}
+    backfilled = 0
+    for row in rows:
+        claims = [by_id[str(x)]["claim_text"] for x in (row["affected_item_ids"] or [])
+                  if str(x) in by_id]
+        paper = type("SignalPaper", (), {
+            "title": row["title"], "year": None,
+            "abstract": row["detail"] or "No abstract stored for this signal."})()
+        assessment = await assess_signal(llms, project_name, objective, paper, claims)
+        if not assessment:
+            continue
+        await pool.execute(
+            """UPDATE evidence_signals SET assessment=$2::jsonb, assessed_at=now()
+               WHERE id=$1 AND assessment IS NULL""",
+            row["id"], json.dumps(assessment))
+        backfilled += 1
+    remaining = await pool.fetchval(
+        "SELECT count(*) FROM evidence_signals WHERE project_id=$1 AND assessment IS NULL",
+        project_id)
+    return {"backfilled": backfilled, "unassessed_remaining": remaining or 0}
+
+
 async def ensure_settings(pool, project_id: UUID) -> dict:
     row = await pool.fetchrow(
         """INSERT INTO project_monitoring (project_id, next_check_at)
@@ -160,7 +201,7 @@ async def check_project(pool, embedder, project_id: UUID, llms=None) -> dict:
         if exists:
             continue
         assessment = None
-        if llms and assessed < 10:
+        if llms:
             claims = [by_id[x]["claim_text"] for x in affected if x in by_id]
             assessment = await assess_signal(
                 llms, project["name"], project["business_objective"] or "", paper, claims)
@@ -182,14 +223,21 @@ async def check_project(pool, embedder, project_id: UUID, llms=None) -> dict:
             getattr(paper, "provider", None), strength)
         if inserted:
             new_signals += 1
+    # Older unassessed signals get their assessment now, on the same check.
+    backfill = await backfill_assessments(
+        pool, project_id, llms, project["name"], project["business_objective"] or "", items)
     now = datetime.now(timezone.utc)
     await pool.execute(
         """UPDATE project_monitoring SET last_checked_at=$2, next_check_at=$3,
                last_result=$4, updated_at=now() WHERE project_id=$1""",
         project_id, now, now + timedelta(hours=settings["interval_hours"]),
-        f"Checked {len(queries)} queries, {len(papers)} relevant papers, {new_signals} new signal(s), {assessed} model-assessed.")
+        f"Checked {len(queries)} queries, {len(papers)} relevant papers, {new_signals} new signal(s), "
+        f"{assessed} model-assessed, {backfill['backfilled']} older signal(s) assessed, "
+        f"{backfill['unassessed_remaining']} still unassessed.")
     return {"checked": True, "queries": queries, "angles": angles, "relevant": len(papers),
-            "new_signals": new_signals, "assessed": assessed}
+            "new_signals": new_signals, "assessed": assessed,
+            "backfilled": backfill["backfilled"],
+            "unassessed_remaining": backfill["unassessed_remaining"]}
 
 
 async def monitoring_loop(get_pool, get_embedder) -> None:

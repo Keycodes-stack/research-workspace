@@ -1,5 +1,5 @@
 import type {
-  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, ResearchSettings, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, DiscoveredPaper, DiscoverStandaloneResult, IngestSelectedResult, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole, CanvasData, CanvasProposal, CanvasRecommendations, CanvasTrigger, MonitoringDashboard, MonitoringOverview, DecisionReport, PipelineRunResult, PipelineStatus, TemplateWorkPackagesResult,
+  AskResult, AuditEntry, DecisionGate, GateStatus, EvidenceDetail, EvidenceFilter, EvidenceItem, GateReport, RefineChange, RefineProposal, EvidenceLibrary, EvidenceRun, ChatRow, EvidenceScope, ResearchSettings, NotInSavedSources, CommentsResp, LockInfo, PresenceUser, Board, ConceptDetail, Decision, Gates, ConceptRow, Lenses, Members, Message, Mode, Project, ScanResult, Signal, SignalCategory, SignalDetail, SourceRow, DiscoveredPaper, DiscoverStandaloneResult, IngestSelectedResult, TaskDetail, TaskRow, Usage, WorkPackageComment, AttachmentRow, Person, ProjectRole, CanvasData, CanvasProposal, CanvasRecommendations, CanvasTrigger, MonitoringDashboard, MonitoringOverview, DecisionReport, PipelineRunResult, PipelineStatus, TemplateWorkPackagesResult, KnowledgeSource,
 } from "./types";
 import type { IntakeResponse, ProjectDraft, ProjectInsights } from "./projectIntake";
 
@@ -340,10 +340,17 @@ export const api = {
   /** Add one work package to a project (its code, research task, Workspace document and evidence research). */
   createWorkPackage: (pid: string, body: { title: string; brief?: string; lead?: string; due?: string }) =>
     call<{ id: string; code: string; title: string }>(`/projects/${pid}/work-packages`, json(body)),
-  /** Add the standard 6 feasibility work packages that are not on the project yet. Safe to repeat:
-      ones already there are reported as existing, never duplicated. */
-  addTemplateWorkPackages: (pid: string) =>
-    call<TemplateWorkPackagesResult>(`/projects/${pid}/work-packages/template`, { method: "POST" }),
+  /** Add the chosen feasibility work-package template's packages that are not on the project yet.
+      "feasibility6" (the default) is the standard 6; "feasibility8" adds Standards & Qualification
+      and UAE Supply Chain & Localization on top. Safe to repeat: ones already there are reported
+      as existing, never duplicated. The template key is always sent, so the server picks the set. */
+  addTemplateWorkPackages: (pid: string, template: "feasibility6" | "feasibility8" = "feasibility6") =>
+    call<TemplateWorkPackagesResult>(`/projects/${pid}/work-packages/template`, json({ template })),
+  /** Knowledge Library sources, optionally scoped to one project with ?project_id=. */
+  knowledgeSources: (projectId?: string) =>
+    call<{ sources: KnowledgeSource[] }>(
+      `/knowledge/sources${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+    ).then((r) => r.sources),
   /** Start the full research pipeline: every work package runs in turn, then a synthesis step.
       Returns 202 with the run and its steps; poll pipelineStatus for progress. */
   pipelineRun: (pid: string) =>

@@ -17,7 +17,7 @@ from .routes_export import router as export_router
 from .routes_pipeline import router as pipeline_router
 from .routes_canvas import router as canvas_router
 from .routes_signals import router as signals_router
-from .routes_sources import router as sources_router
+from .routes_sources import knowledge_router, router as sources_router
 from .routes_tasks import router as tasks_router
 from .routes_attachments import router as attachments_router
 from .routes_people import router as people_router
@@ -57,6 +57,7 @@ errors.install(app)
 # (two Access-Control-Allow-Origin headers make browsers reject the response).
 app.include_router(discovery_router)
 app.include_router(sources_router)
+app.include_router(knowledge_router)
 app.include_router(tasks_router)
 app.include_router(attachments_router)
 app.include_router(people_router)
