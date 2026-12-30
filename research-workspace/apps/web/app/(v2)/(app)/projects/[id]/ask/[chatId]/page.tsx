@@ -306,9 +306,7 @@ export default function ChatPage() {
     ) : run.status === "complete" ? (
       <div key="run" className="flex w-full flex-col gap-1.5">
         <AnswerCard result={runToAskResult(run, runItems)} />
-        <p className="text-sm text-body">
-          {run.papers_read} papers read{run.statement ? ` · ${run.statement}` : ""}
-        </p>
+        <p className="text-sm text-body">{run.papers_read} papers read</p>
         <p>
           <Link href={`${V2}/projects/${projectId}/evidence?work_package=${run.task_id}`} className="text-sm font-medium text-blue">
             View evidence →
