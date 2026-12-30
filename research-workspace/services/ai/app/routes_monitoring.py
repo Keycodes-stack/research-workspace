@@ -41,6 +41,41 @@ class SignalStatusIn(BaseModel):
     status: str = Field(pattern="^(read|dismissed|unread)$")
 
 
+
+@router.get("/monitoring/overview")
+async def monitoring_overview(user: UUID = Depends(require_user), pool=Depends(get_pool)):
+    """All-projects signals for the global Signals & Monitoring page.
+
+    Only projects the caller is a member of are included, and every signal
+    stays labelled with its own project (no cross-project mixing)."""
+    projects = await pool.fetch(
+        """SELECT p.id, p.name, p.slug,
+                  count(s.id) FILTER (WHERE s.status='unread') AS unread,
+                  count(s.id) AS total,
+                  pm.enabled, pm.interval_hours, pm.last_checked_at, pm.next_check_at
+           FROM projects p
+           JOIN project_members m ON m.project_id = p.id AND m.user_id = $1
+           LEFT JOIN evidence_signals s ON s.project_id = p.id
+           LEFT JOIN project_monitoring pm ON pm.project_id = p.id
+           GROUP BY p.id, p.name, p.slug, pm.enabled, pm.interval_hours,
+                    pm.last_checked_at, pm.next_check_at
+           ORDER BY unread DESC, p.name""", user)
+    signals = await pool.fetch(
+        """SELECT s.*, p.name AS project_name, p.slug AS project_slug
+           FROM evidence_signals s
+           JOIN projects p ON p.id = s.project_id
+           JOIN project_members m ON m.project_id = p.id AND m.user_id = $1
+           ORDER BY (s.status='unread') DESC, s.created_at DESC LIMIT 200""", user)
+    return {
+        "projects": [_out(r) for r in projects],
+        "signals": [_out(r) for r in signals],
+        "counts": {
+            "unread": sum(r["unread"] for r in projects),
+            "total": sum(r["total"] for r in projects),
+            "projects": len(projects),
+        },
+    }
+
 @router.get("/projects/{project_id}/monitoring")
 async def monitoring_dashboard(project=Depends(project_for_user), pool=Depends(get_pool)):
     pid = project["id"]

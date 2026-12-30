@@ -874,9 +874,11 @@ def _item_out(r) -> dict[str, Any]:
 _ITEM_SQL = """SELECT i.id, i.task_id, i.project_id, i.seq, i.claim_text, i.quote, i.status, i.found_by, i.confirmed,
                       i.chunk_ids, i.source_id, i.source_title, i.doi, i.source_url, i.origin, i.pub_year, i.accessed_on,
                       i.technology, i.operating_conditions, i.limitations, i.relevance_note, i.impact, i.confidence,
-                      i.created_at, w.code AS work_package_code, w.title AS work_package_title
+                      i.created_at, w.code AS work_package_code, w.title AS work_package_title,
+                      s.category AS source_category
                FROM evidence_items i JOIN tasks t ON t.id = i.task_id
-               LEFT JOIN work_packages w ON w.id = t.work_package_id"""
+               LEFT JOIN work_packages w ON w.id = t.work_package_id
+               LEFT JOIN sources s ON s.id = i.source_id"""
 
 
 @router.get("/projects/{project_id}/evidence")
