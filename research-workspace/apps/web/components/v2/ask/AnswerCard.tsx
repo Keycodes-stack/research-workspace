@@ -2,7 +2,7 @@
 
 import { explainReason } from "@/lib/explain";
 import type { AskResult, Position } from "@/lib/types";
-import { answerFacts, citeSources, plainContent, type CitedSource } from "@/lib/v2/answer";
+import { answerFacts, citeSources, plainContent, spacedText, type CitedSource } from "@/lib/v2/answer";
 import JudgeStatement, { statusChip } from "./JudgeStatement";
 import ModelsPanel from "./ModelsPanel";
 
@@ -90,10 +90,18 @@ export default function AnswerCard({ result }: { result: AskResult }) {
     );
   }
   const { refs, sources } = citeSources(result.chunks ?? {});
-  // Closest passages when no claim could be verified: numbered on their own, always labelled unverified by the UI.
+  // Closest passages when no claim could be verified: numbered on their own, always labelled
+  // unverified by the UI. A passage already cited by a claim is not shown a second time here.
+  const citedChunkIds = new Set<string>([
+    ...(result.claims ?? []).flatMap((c) => c.chunk_ids),
+    ...(result.disagreement?.conflicts ?? []).flatMap((cf) =>
+      [cf.position_a, cf.position_b].flatMap((pos) => pos?.chunk_ids ?? [])),
+    ...(result.differences ?? []).flatMap((cf) =>
+      [cf.position_a, cf.position_b].flatMap((pos) => pos?.chunk_ids ?? [])),
+  ]);
   const relatedSources = (() => {
     const cited = citeSources(result.chunks ?? {});
-    for (const id of result.related ?? []) cited.refs([id], "");
+    for (const id of result.related ?? []) if (!citedChunkIds.has(id)) cited.refs([id], "");
     return cited.sources();
   })();
 
@@ -110,12 +118,6 @@ export default function AnswerCard({ result }: { result: AskResult }) {
     return { ...cf, a: side(cf.position_a), b: side(cf.position_b) };
   });
   const models = result.models ?? null;
-  const claimNs: Partial<Record<"model_a" | "model_b", number[][]>> = {};
-  for (const key of ["model_a", "model_b"] as const) {
-    const m = models?.[key];
-    // A removed claim's quote never reached a source, so it gets no number.
-    if (m) claimNs[key] = m.claims.map((c) => (c.verified ? refs(c.chunk_ids, c.quote) : []));
-  }
   const chip = statusChip(result.kind, diffs.length > 0, single > 0);
 
   return (
@@ -137,7 +139,7 @@ export default function AnswerCard({ result }: { result: AskResult }) {
           <ul className="flex flex-col gap-2">
             {claims.map((c, i) => (
               <li key={i} className="flex flex-col gap-1 rounded-xl border border-[#EDEDF0] bg-[#FAFAFA] p-2.5">
-                <p className="text-sm leading-[1.5] text-[#101D37]">{c.text}<Refs ns={c.ns} /></p>
+                <p className="text-sm leading-[1.5] text-[#101D37]">{spacedText(c.text)}<Refs ns={c.ns} /></p>
                 {c.conditions && <p className="text-xs text-body">Conditions: {c.conditions}</p>}
                 <span className={`w-fit rounded-full px-2 py-0.5 text-[11px] font-medium ${
                   c.confirmed ? "bg-[#ECFDF3] text-[#067647]" : "bg-[#FFFAEB] text-[#B54708]"}`}>
@@ -159,7 +161,7 @@ export default function AnswerCard({ result }: { result: AskResult }) {
                 {([["Model A", cf.a], ["Model B", cf.b]] as const).map(([who, p]) => (
                   <p key={who} className="text-sm leading-[1.5] text-[#101D37]">
                     <span className="font-semibold">{who}: </span>
-                    {p ? <>{p.text}<Refs ns={p.ns} />{p.conditions && <span className="text-body"> ({p.conditions})</span>}</>
+                    {p ? <>{spacedText(p.text)}<Refs ns={p.ns} />{p.conditions && <span className="text-body"> ({p.conditions})</span>}</>
                       : <span className="text-body">no finding on this point</span>}
                   </p>
                 ))}
@@ -194,7 +196,7 @@ export default function AnswerCard({ result }: { result: AskResult }) {
                 {([["Model A", cf.a], ["Model B", cf.b]] as const).map(([who, p]) => (
                   <p key={who} className="text-sm leading-[1.5] text-[#101D37]">
                     <span className="font-semibold">{who}: </span>
-                    {p ? <>{p.text}<Refs ns={p.ns} />{p.conditions && <span className="text-body"> ({p.conditions})</span>}</>
+                    {p ? <>{spacedText(p.text)}<Refs ns={p.ns} />{p.conditions && <span className="text-body"> ({p.conditions})</span>}</>
                       : <span className="text-body">no finding on this point</span>}
                   </p>
                 ))}
@@ -206,10 +208,10 @@ export default function AnswerCard({ result }: { result: AskResult }) {
       )}
 
       {/* no model panel when the sources were refused before any model was asked */}
-      {models && result.gate?.passed !== false && <ModelsPanel models={models} claimNs={claimNs} />}
+      {models && result.gate?.passed !== false && <ModelsPanel models={models} />}
 
       {result.statement
-        ? <JudgeStatement text={result.statement} chip={chip} />
+        ? <JudgeStatement text={spacedText(result.statement)} chip={chip} />
         : result.kind === "consensus" && <p className="text-xs text-body">{explainReason(result)}</p>}
       <SourceList sources={sources()} />
     </article>
