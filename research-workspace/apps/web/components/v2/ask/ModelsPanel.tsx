@@ -3,8 +3,8 @@
 import type { AskResult, ModelBreakdown } from "@/lib/types";
 
 /*
- * Model A and Model B side by side: what each one claimed, which claims survived the quote check, and the same [n]
- * numbers the findings use (one number per paper, shared across the whole answer).
+ * What each model found, as counts only: the claims themselves are the Answer list above,
+ * shown once. Repeating each model's claims here showed the same findings three times.
  */
 const ROLES: { key: "model_a" | "model_b"; title: string; role: string }[] = [
   { key: "model_a", title: "Model A", role: "Lead research scientist" },
@@ -13,14 +13,7 @@ const ROLES: { key: "model_a" | "model_b"; title: string; role: string }[] = [
 
 const INSUFFICIENT = "insufficient_source_evidence";
 
-/** `claimNs[key][i]` are the [n] numbers of that model's i-th claim, computed up front by the card so every number is
- * assigned before the source list is built. */
-export default function ModelsPanel({
-  models, claimNs,
-}: {
-  models: NonNullable<AskResult["models"]>;
-  claimNs: Partial<Record<"model_a" | "model_b", number[][]>>;
-}) {
+export default function ModelsPanel({ models }: { models: NonNullable<AskResult["models"]> }) {
   return (
     <section aria-label="Model A and Model B" className="flex flex-col gap-2">
       <h3 className="text-sm font-semibold text-[#101D37]">What each model found</h3>
@@ -28,17 +21,19 @@ export default function ModelsPanel({
         {ROLES.map(({ key, title, role }) => {
           const m = models[key];
           if (!m) return null;
-          return <ModelColumn key={key} title={title} role={role} m={m} claimNs={claimNs[key] ?? []} />;
+          return <ModelColumn key={key} title={title} role={role} m={m} />;
         })}
       </div>
     </section>
   );
 }
 
-function ModelColumn({
-  title, role, m, claimNs,
-}: { title: string; role: string; m: ModelBreakdown; claimNs: number[][] }) {
-  const total = m.verified + m.purged;
+function ModelColumn({ title, role, m }: { title: string; role: string; m: ModelBreakdown }) {
+  // Counts from the stored claims when there are any, so the number always matches the
+  // claims the run actually kept; the server totals stand when no claims were stored.
+  const verified = m.claims.length > 0 ? m.claims.filter((c) => c.verified).length : m.verified;
+  const purged = m.claims.length > 0 ? m.claims.filter((c) => !c.verified).length : m.purged;
+  const total = verified + purged;
   const insufficient = m.status === INSUFFICIENT;
   return (
     <article aria-label={`${title}: ${role}`} className="flex flex-col gap-2 rounded-xl border border-[#EDEDF0] bg-[#FAFAFA] p-3">
@@ -52,28 +47,10 @@ function ModelColumn({
         </p>
       ) : (
         <p className="text-xs leading-[1.5] text-body">
-          {m.verified} of {total} claim{total === 1 ? "" : "s"} verified against the source text
-          {m.purged ? `, ${m.purged} removed` : ""}.
+          {verified} of {total} claim{total === 1 ? "" : "s"} verified against the source text
+          {purged ? `, ${purged} removed` : ""}.
         </p>
       )}
-      <ul className="flex flex-col gap-2">
-        {m.claims.map((c, i) => {
-          // A removed claim's quote never reached a source, so it gets no citation number (see the card).
-          const nums = claimNs[i] ?? [];
-          return (
-            <li key={i} className="flex flex-col gap-1 rounded-lg border border-[#EDEDF0] bg-white p-2">
-              <p className="text-sm leading-[1.5] text-[#101D37]">
-                {c.text}
-                {nums.length > 0 && <span className="ml-1 text-xs font-semibold text-blue">{nums.map((n) => `[${n}]`).join("")}</span>}
-              </p>
-              <span className={`w-fit rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                c.verified ? "bg-[#ECFDF3] text-[#067647]" : "bg-[#FEF3F2] text-[#B42318]"}`}>
-                {c.verified ? "Verified against the source" : "Removed: did not pass the quote check"}
-              </span>
-            </li>
-          );
-        })}
-      </ul>
     </article>
   );
 }
