@@ -18,10 +18,10 @@ const REC_CLS: Record<string, string> = {
 const chip = "rounded-md bg-[#F2F4F7] px-2 py-1 text-xs font-medium text-[#475467]";
 const calmNote = "rounded-[10px] border border-[#EDEDF0] bg-[#FAFAFA] px-3 py-2 text-sm text-[#344054]";
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return <div className="mt-4">
-    <h3 className="text-sm font-semibold text-[#101D37]">{title}</h3>
-    <div className="mt-1.5 text-sm leading-[1.6] text-[#344054]">{children}</div>
+function Section({ title, children, paper }: { title: string; children: React.ReactNode; paper?: boolean }) {
+  return <div className={paper ? "mt-7" : "mt-4"}>
+    <h3 className={paper ? "text-[17px] font-semibold text-[#101D37]" : "text-sm font-semibold text-[#101D37]"}>{title}</h3>
+    <div className={paper ? "mt-2 text-[15px] leading-[1.75] text-[#1D2939]" : "mt-1.5 text-sm leading-[1.6] text-[#344054]"}>{children}</div>
   </div>;
 }
 
@@ -54,7 +54,7 @@ const tableCells = (line: string) =>
 const isTableRow = (line: string) => line.startsWith("|") && line.endsWith("|") && line.includes("|", 1);
 const isTableSeparator = (line: string) => isTableRow(line) && /^[|:\-\s]+$/.test(line);
 
-function MarkdownDocument({ text }: { text: string }) {
+function MarkdownDocument({ text, paper }: { text: string; paper?: boolean }) {
   const blocks: React.ReactNode[] = [];
   let bullets: string[] = [];
   let numbered: string[] = [];
@@ -82,17 +82,19 @@ function MarkdownDocument({ text }: { text: string }) {
     const [head, ...body] = rows;
     blocks.push(
       <div key={`table-${blocks.length}`} className="mt-3 overflow-x-auto">
-        <table className="w-full text-left text-sm">
+        <table className={paper ? "w-full border-collapse text-left text-[13px] leading-[1.55]" : "w-full text-left text-sm"}>
           <thead>
-            <tr className="border-b border-[#EDEDF0] text-xs text-[#667085]">
-              {head.map((c, i) => <th key={i} className="px-2 py-2 font-medium first:pl-0">{inline(c)}</th>)}
+            <tr className={paper ? "text-xs text-[#475467]" : "border-b border-[#EDEDF0] text-xs text-[#667085]"}>
+              {head.map((c, i) => <th key={i} className={paper ? "border border-[#D0D5DD] bg-[#F8FAFC] px-2.5 py-2 font-semibold" : "px-2 py-2 font-medium first:pl-0"}>{inline(c)}</th>)}
             </tr>
           </thead>
           <tbody>
             {body.map((row, i) => (
-              <tr key={i} className="border-b border-[#EDEDF0] last:border-0">
+              <tr key={i} className={paper ? "" : "border-b border-[#EDEDF0] last:border-0"}>
                 {row.map((c, j) => (
-                  <td key={j} className={`px-2 py-2.5 align-top first:pl-0 ${j === 0 ? "font-medium text-[#101D37]" : "text-[#344054]"}`}>
+                  <td key={j} className={paper
+                    ? `border border-[#D0D5DD] px-2.5 py-2 align-top ${j === 0 ? "font-medium text-[#101D37]" : "text-[#344054]"}`
+                    : `px-2 py-2.5 align-top first:pl-0 ${j === 0 ? "font-medium text-[#101D37]" : "text-[#344054]"}`}>
                     {inline(c)}
                   </td>
                 ))}
@@ -115,20 +117,20 @@ function MarkdownDocument({ text }: { text: string }) {
       flushBullets(); flushNumbered();
       const level = heading[1].length;
       blocks.push(level === 1
-        ? <h3 key={blocks.length} className="mt-1 text-base font-semibold text-[#101D37]">{inline(heading[2])}</h3>
+        ? <h3 key={blocks.length} className={paper ? "mt-1 text-[24px] leading-[1.25] font-semibold tracking-[-0.01em] text-[#101D37]" : "mt-1 text-base font-semibold text-[#101D37]"}>{inline(heading[2])}</h3>
         : level === 2
-          ? <h3 key={blocks.length} className="mt-5 text-sm font-semibold text-[#101D37]">{inline(heading[2])}</h3>
-          : <h4 key={blocks.length} className="mt-3 text-sm font-medium text-[#101D37]">{inline(heading[2])}</h4>);
+          ? <h3 key={blocks.length} className={paper ? "mt-7 border-b border-[#EDEDF0] pb-1.5 text-[17px] font-semibold text-[#101D37]" : "mt-5 text-sm font-semibold text-[#101D37]"}>{inline(heading[2])}</h3>
+          : <h4 key={blocks.length} className={paper ? "mt-5 text-[15px] font-semibold text-[#101D37]" : "mt-3 text-sm font-medium text-[#101D37]"}>{inline(heading[2])}</h4>);
       continue;
     }
     if (line.startsWith("- ") || line.startsWith("* ")) { flushNumbered(); bullets.push(line.slice(2)); continue; }
     const numberedLine = /^\d+[.)]\s+(.*)$/.exec(line);
     if (numberedLine) { flushBullets(); numbered.push(numberedLine[1]); continue; }
     flushBullets(); flushNumbered();
-    blocks.push(<p key={blocks.length} className="mt-2">{inline(line)}</p>);
+    blocks.push(<p key={blocks.length} className={paper ? "mt-3" : "mt-2"}>{inline(line)}</p>);
   }
   flushAll();
-  return <div className="text-sm leading-[1.6] text-[#344054]">{blocks}</div>;
+  return <div className={paper ? "text-[15px] leading-[1.75] text-[#1D2939]" : "text-sm leading-[1.6] text-[#344054]"}>{blocks}</div>;
 }
 
 /**
@@ -138,13 +140,15 @@ function MarkdownDocument({ text }: { text: string }) {
  * risks — the same facts, never invented sections. A draft carries a Draft badge and an
  * Approve button (the existing decision approve endpoint) until a human approves it.
  */
-export function FinalDocumentView({ projectId, report, finalDocument, limitationsNote, onApprove, approving }: {
+export function FinalDocumentView({ projectId, report, finalDocument, limitationsNote, onApprove, approving, paper }: {
   projectId: string;
   report: DecisionReport;
   finalDocument?: FinalDocumentData | string | null;
   limitationsNote?: string;
   onApprove?: () => void;
   approving?: boolean;
+  /** Word-page rendering on the final document's own page: bigger type, ruled tables. */
+  paper?: boolean;
 }) {
   const doc: FinalDocumentData | null = finalDocument && typeof finalDocument === "object" ? finalDocument : null;
   const docText = typeof finalDocument === "string" && finalDocument.trim() ? finalDocument : null;
@@ -181,7 +185,7 @@ export function FinalDocumentView({ projectId, report, finalDocument, limitation
     {!docHasPanel && doc?.model_comparison && doc.model_comparison.length > 0 && (
       <ModelComparisonTable rows={doc.model_comparison} />
     )}
-    {docText && <div className="mt-4"><MarkdownDocument text={docText} /></div>}
+    {docText && <div className="mt-4"><MarkdownDocument paper={paper} text={docText} /></div>}
     {!docText && <>
       {/* Deliverable-labelled sections, in deliverable order. Older documents carry
           feasibility/comparison instead of research_report/material_comparison, and a
@@ -189,30 +193,30 @@ export function FinalDocumentView({ projectId, report, finalDocument, limitation
           facts, never invented sections. Section bodies render as markdown so a
           comparison table inside one shows as a table. */}
       {(doc?.research_report || doc?.feasibility)
-        ? <Section title="Research report"><MarkdownDocument text={doc?.research_report || doc?.feasibility || ""} /></Section>
-        : !doc && <Section title="Research report">{paragraphs(report.summary)}</Section>}
+        ? <Section paper={paper} title="Research report"><MarkdownDocument paper={paper} text={doc?.research_report || doc?.feasibility || ""} /></Section>
+        : !doc && <Section paper={paper} title="Research report">{paragraphs(report.summary)}</Section>}
       {(doc?.material_comparison || doc?.comparison) && (
-        <Section title="Material comparison">
-          <MarkdownDocument text={doc?.material_comparison || doc?.comparison || ""} />
+        <Section paper={paper} title="Material comparison">
+          <MarkdownDocument paper={paper} text={doc?.material_comparison || doc?.comparison || ""} />
         </Section>
       )}
       {doc?.manufacturing && (
-        <Section title="Manufacturing"><MarkdownDocument text={doc.manufacturing} /></Section>
+        <Section paper={paper} title="Manufacturing"><MarkdownDocument paper={paper} text={doc.manufacturing} /></Section>
       )}
       {doc?.financial && (
-        <Section title="Financial"><MarkdownDocument text={doc.financial} /></Section>
+        <Section paper={paper} title="Financial"><MarkdownDocument paper={paper} text={doc.financial} /></Section>
       )}
       {(doc?.sections ?? []).map((s, i) => {
         const title = s.title || s.heading;
         const body = s.body || s.text;
         if (!body) return null;
-        return <Section key={i} title={title || `Section ${i + 1}`}><MarkdownDocument text={body} /></Section>;
+        return <Section paper={paper} key={i} title={title || `Section ${i + 1}`}><MarkdownDocument paper={paper} text={body} /></Section>;
       })}
       {typeof doc?.risk_register === "string" && doc.risk_register.trim()
-        ? <Section title="Risk register"><MarkdownDocument text={doc.risk_register} /></Section>
+        ? <Section paper={paper} title="Risk register"><MarkdownDocument paper={paper} text={doc.risk_register} /></Section>
         : typeof doc?.risks === "string" && doc.risks.trim()
-          ? <Section title="Risk register"><MarkdownDocument text={doc.risks} /></Section>
-          : risks.length > 0 && <Section title="Risk register">
+          ? <Section paper={paper} title="Risk register"><MarkdownDocument paper={paper} text={doc.risks} /></Section>
+          : risks.length > 0 && <Section paper={paper} title="Risk register">
             <ul className="flex flex-col gap-2">
               {risks.map((r, i) => <li key={i}>
                 {r.severity && <span className={`${chip} mr-2`}>{r.severity}</span>}
@@ -222,17 +226,17 @@ export function FinalDocumentView({ projectId, report, finalDocument, limitation
             </ul>
           </Section>}
       {doc?.decision && (
-        <Section title="Decision"><MarkdownDocument text={doc.decision} /></Section>
+        <Section paper={paper} title="Decision"><MarkdownDocument paper={paper} text={doc.decision} /></Section>
       )}
       {doc?.monitoring && (
-        <Section title="Monitoring"><MarkdownDocument text={doc.monitoring} /></Section>
+        <Section paper={paper} title="Monitoring"><MarkdownDocument paper={paper} text={doc.monitoring} /></Section>
       )}
-      {(doc?.limitations || limitationsNote) && <Section title="Limitations">
-        <MarkdownDocument text={doc?.limitations || limitationsNote || ""} />
+      {(doc?.limitations || limitationsNote) && <Section paper={paper} title="Limitations">
+        <MarkdownDocument paper={paper} text={doc?.limitations || limitationsNote || ""} />
       </Section>}
-      <Section title="Evidence index">
+      <Section paper={paper} title="Evidence index">
         {doc?.evidence_index
-          ? <MarkdownDocument text={doc.evidence_index} />
+          ? <MarkdownDocument paper={paper} text={doc.evidence_index} />
           : evidenceLinks.length > 0
             ? <ul className="flex flex-col gap-1.5">
               {evidenceLinks.map((link, i) => {
@@ -258,65 +262,40 @@ export function FinalDocumentView({ projectId, report, finalDocument, limitation
 }
 
 /**
- * The final document section for the project page. Loads the decision report; renders nothing
- * until one exists (the pipeline's synthesis step creates it), so the section appears exactly
- * when the full research completes. `refreshKey` lets the overview reload it after a run ends.
+ * The final document line for the project page: recommendation, status and the way
+ * into the document's own page. The whole document lives only there (Word-style
+ * page with its chat thread), never repeated on this screen.
  */
 export default function FinalDocumentPanel({ projectId, refreshKey = 0 }: { projectId: string; refreshKey?: number }) {
   const [report, setReport] = useState<DecisionReport | null>(null);
-  const [finalDocument, setFinalDocument] = useState<FinalDocumentData | string | null>(null);
-  const [note, setNote] = useState("");
-  const [approving, setApproving] = useState(false);
-  const [error, setError] = useState("");
 
   const load = useCallback(() => {
     if (typeof api.decision !== "function") return;
     api.decision(projectId)
-      .then((d) => {
-        setReport(d.report);
-        setFinalDocument(d.final_document ?? d.report?.final_document ?? null);
-        setNote(d.limitations_note ?? "");
-      })
-      .catch(() => { /* no final document section until the report loads */ });
+      .then((d) => setReport(d.report))
+      .catch(() => { /* no final document line until the report loads */ });
   }, [projectId]);
   useEffect(() => { load(); }, [load, refreshKey]);
 
   if (!report) return null;
 
-  const approve = async () => {
-    setError("");
-    setApproving(true);
-    try {
-      const d = await api.decisionApprove(projectId, report.id);
-      setReport(d.report);
-      setFinalDocument(d.final_document ?? d.report?.final_document ?? finalDocument);
-      if (d.limitations_note) setNote(d.limitations_note);
-    } catch {
-      setError("The final document could not be approved just now.");
-    } finally {
-      setApproving(false);
-    }
-  };
-
-  return <section className="w-full rounded-[20px] border border-[#EDEDF0] bg-white p-5">
-    <div className="flex flex-wrap items-center gap-3">
+  return <section className="flex w-full flex-wrap items-center gap-3 rounded-[20px] border border-[#EDEDF0] bg-white p-5">
+    <div className="min-w-0">
       <h2 className="text-lg font-semibold text-[#101D37]">Final judge document</h2>
-      <span className="flex-1" />
-      <Link href={`${V2}/projects/${projectId}/final-document`}
-        className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2 text-sm font-semibold text-[#101D37] no-underline">
-        Open final document
-      </Link>
+      <p className="mt-0.5 text-sm text-[#667085]">
+        {new Date(report.created_at).toLocaleString("en-GB", {
+          day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
+        })} · open it to read the document and ask about it.
+      </p>
     </div>
-    <p className="mt-1 text-sm text-[#667085]">
-      The closing feasibility document from the full research — Model A, Model B and the Judge,
-      brought together. It stays a draft until a person approves it.
-    </p>
-    <div className="mt-4">
-      <FinalDocumentView projectId={projectId} report={report} finalDocument={finalDocument}
-        limitationsNote={note} onApprove={() => void approve()} approving={approving} />
-    </div>
-    {error && <p className={`${calmNote} mt-3`}>
-      {error} <button type="button" className="ml-2 font-semibold" onClick={() => void approve()}>Try again</button>
-    </p>}
+    <span className={`rounded-md px-2.5 py-1 text-sm font-semibold ${REC_CLS[report.recommendation] ?? chip}`}>
+      {REC_LABEL[report.recommendation] ?? report.recommendation}
+    </span>
+    <span className={chip}>{report.status === "approved" ? "Approved" : "Draft — needs human approval"}</span>
+    <span className="flex-1" />
+    <Link href={`${V2}/projects/${projectId}/final-document`}
+      className="rounded-[10px] bg-blue px-4 py-2 text-sm font-semibold text-white no-underline">
+      Open final document
+    </Link>
   </section>;
 }
