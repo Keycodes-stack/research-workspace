@@ -68,7 +68,7 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
   const [activeId, setActiveId] = useState<string | null>(null);
   const [draftQuote, setDraftQuote] = useState<string | null>(null);
   const draftRef = useRef<string | null>(null);
-  const [panel, setPanel] = useState(true);
+  const [panel, setPanel] = useState(false);
   const [tracking, setTracking] = useState(false);
   const [props, setProps] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
@@ -225,9 +225,7 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
     <div className="flex min-w-0 flex-col overflow-hidden rounded-[14px] border border-[#EDEDF0] bg-white">
       <div className="flex items-center justify-between gap-3 px-4 py-2.5">
         <p className="text-xs text-[#667085]">
-          {report.status === "approved"
-            ? "Approved version — editing saves a new draft version, this original stays as approved."
-            : "Draft version — edits save here."}
+          {report.status === "approved" ? "Approved · edits save as a new draft" : "Draft"}
         </p>
         <span className="shrink-0 text-[10px] text-[#667085]" aria-live="polite">
           {readOnly && "Read-only · "}{tracking && "Tracking changes · "}{statusText}
@@ -237,7 +235,7 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
           )}
         </span>
       </div>
-      <div className="flex h-[calc(100dvh-220px)] min-h-[560px] border-t border-[#EDEDF0]">
+      <div className="flex h-[calc(100dvh-170px)] min-h-[640px] border-t border-[#EDEDF0]">
         <div className="doc-editor-host min-w-0 flex-1">
           <DocumentEditorContainerComponent
             ref={ref}
