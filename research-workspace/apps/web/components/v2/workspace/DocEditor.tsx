@@ -19,6 +19,7 @@ import { INITIAL_SFDT } from "@/lib/v2/workspaceSfdt";
 import { CURRENT_USER, type Comment } from "@/lib/v2/workspaceDoc";
 import { plainToSfdt, tiptapToSfdt } from "@/lib/v2/tiptapToSfdt";
 import { api, ApiError } from "@/lib/api";
+import { useFitPageWidth } from "@/lib/v2/useFitPageWidth";
 import type { EvidenceItem } from "@/lib/types";
 
 DocumentEditorContainerComponent.Inject(Toolbar, Ribbon);
@@ -145,6 +146,8 @@ export default function DocEditor({ taskId, projectId }: { taskId: string; proje
   const [finding, setFinding] = useState<EvidenceItem | null>(null);
 
   const de = (): DocumentEditor | null => ref.current?.documentEditor ?? null;
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const { fitSoon } = useFitPageWidth(de, hostRef, () => ready.current);
   const boxes = (): CommentElementBox[] => de()?.documentHelper.comments ?? [];
   const findBox = (id: string) => boxes().find((b) => b.commentId === id);
 
@@ -439,8 +442,14 @@ export default function DocEditor({ taskId, projectId }: { taskId: string; proje
     sync();
     setActiveId(boxes().find((b) => !b.isResolved)?.commentId ?? null);
     ready.current = true;
-    void applyFindingLinks();
+    fitSoon();
+    void applyFindingLinks().then(() => fitSoon());
   };
+
+  useEffect(() => {
+    if (ready.current) fitSoon();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panel]);
 
   const onChange = () => {
     if (!ready.current) return;
@@ -614,11 +623,12 @@ export default function DocEditor({ taskId, projectId }: { taskId: string; proje
       </div>}
       {/* the editor needs a fixed height: viewport minus top bar (64) and title row */}
       <div className="flex h-[calc(100dvh-140px)] min-h-[560px] border-t border-[#EDEDF0]">
-        <div className="doc-editor-host min-w-0 flex-1">
+        <div ref={hostRef} className="doc-editor-host min-w-0 flex-1">
           {loaded && (
             <DocumentEditorContainerComponent
               ref={ref}
               height="100%"
+              width="100%"
               /* serialize() must emit the long-form SFDT the backend validates (sections/blocks/inlines/text):
                  with the editor's default optimizeSfdt:true it emits the optimized form (sec/b/i/tlp) instead,
                  and every save was refused with 422. The backend accepts both forms; long form stays the stored one. */
@@ -631,6 +641,7 @@ export default function DocEditor({ taskId, projectId }: { taskId: string; proje
               enableComment
               currentUser={CURRENT_USER.name}
               created={onCreated}
+              documentChange={() => { if (ready.current) fitSoon(); }}
               contentChange={onChange}
               selectionChange={onSelection}
             />
