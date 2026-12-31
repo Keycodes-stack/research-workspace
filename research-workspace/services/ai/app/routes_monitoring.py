@@ -331,25 +331,20 @@ async def latest_decision(project=Depends(project_for_user), pool=Depends(get_po
 @router.post("/projects/{project_id}/decision/generate")
 async def generate_decision(project=Depends(project_for_user), user: UUID = Depends(require_user),
                             pool=Depends(get_pool)):
+    """Regenerate the draft decision report WITH the full research document
+    (the same builder the pipeline uses). The old endpoint inserted a report
+    with no final document, so the newest version opened empty."""
     check_role(await role_in(pool, project["id"], user), "researcher")
     pid = project["id"]
-    items = [dict(r) for r in await pool.fetch(
-        """SELECT i.id, i.status, i.confirmed, i.claim_text, w.title AS wp_title
-           FROM evidence_items i JOIN tasks t ON t.id=i.task_id
-           LEFT JOIN work_packages w ON w.id=t.work_package_id WHERE i.project_id=$1""", pid)]
-    unread = await pool.fetchval(
-        "SELECT count(*) FROM evidence_signals WHERE project_id=$1 AND status='unread'", pid)
-    recommendation, risks = decide(items, unread)
-    verified = sum(1 for i in items if i["status"] == "verified")
-    confirmed = sum(1 for i in items if i["confirmed"])
-    label = {"go": "Go", "conditional_go": "Conditional Go", "no_go": "No-Go"}[recommendation]
-    summary = (f"{label} (draft, feasibility stage): {len(items)} finding(s), {verified} verified, "
-               f"{confirmed} confirmed by both models, {unread} unread monitoring signal(s). "
-               + LIMITATIONS_NOTE)
-    row = await pool.fetchrow(
-        """INSERT INTO decision_reports (project_id, recommendation, summary, risks, evidence_ids)
-           VALUES ($1, $2, $3, $4::jsonb, $5::uuid[]) RETURNING *""",
-        pid, recommendation, summary, json.dumps(risks), [i["id"] for i in items])
+    from .pipeline_auto import generate_decision_draft
+    incomplete = [dict(r) for r in await pool.fetch(
+        """SELECT w.title, COALESCE(r.status, 'not started') AS status
+           FROM work_packages w JOIN tasks t ON t.work_package_id = w.id
+           LEFT JOIN evidence_runs r ON r.task_id = t.id
+           WHERE w.project_id = $1 AND (r.status IS NULL OR r.status <> 'complete')
+           ORDER BY w.code NULLS LAST""", pid)]
+    report_id = await generate_decision_draft(pool, pid, incomplete, user_id=user)
+    row = await pool.fetchrow("SELECT * FROM decision_reports WHERE id=$1", report_id)
     report = _out(row)
     return {"report": report, "limitations_note": LIMITATIONS_NOTE,
             "recommendation": recommendation_out(report.get("recommendation")),
