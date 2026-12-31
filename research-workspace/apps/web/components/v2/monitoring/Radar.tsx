@@ -1,7 +1,7 @@
 "use client";
 
 /** Signals radar: category axes, signal strength plotted as a filled web, angle bars,
- *  a 14-day timeline and a category heat strip. Pure SVG, no chart library.
+ *  a 14-day timeline. Pure SVG, no chart library.
  *  Empty data renders an honest empty web — never invented points. */
 
 export const CATEGORIES = ["academic", "standards", "industry", "manufacturer", "commercial"] as const;
@@ -86,7 +86,7 @@ export function AngleBars({ angles }: { angles: Record<string, number> }) {
     .map(([key, label]) => ({ key, label, n: angles[key] ?? 0 }))
     .filter((r) => r.n > 0);
   if (rows.length === 0) {
-    return <p className="text-sm text-[#667085]">No signals by search angle yet. Run a check and the angles that find new evidence will show here.</p>;
+    return <p className="text-sm text-[#667085]">No signals yet.</p>;
   }
   const max = Math.max(...rows.map((r) => r.n));
   return (
@@ -127,30 +127,7 @@ export function Timeline({ byDay, days = 14 }: { byDay: { day: string; count: nu
       </div>
       <p className="mt-1 text-xs text-[#667085]">
         Last {days} days · {total} signal{total === 1 ? "" : "s"}
-        {total === 0 ? " — quiet period, nothing new found." : ""}
       </p>
-    </div>
-  );
-}
-
-export function HeatStrip({ values }: { values: Record<string, number> }) {
-  const max = Math.max(1, ...CATEGORIES.map((c) => values[c] ?? 0));
-  return (
-    <div className="grid grid-cols-5 gap-1.5" role="img" aria-label="Category heat strip">
-      {CATEGORIES.map((c) => {
-        const n = values[c] ?? 0;
-        const alpha = n === 0 ? 0 : 0.15 + 0.75 * (n / max);
-        return (
-          <div key={c} title={`${CATEGORY_LABEL[c]}: ${n}`}
-            className="rounded-[10px] border border-[#EDEDF0] px-2 py-2 text-center"
-            style={{ backgroundColor: n === 0 ? "#FAFAFA" : `rgba(40,92,224,${alpha})` }}>
-            <p className={`text-[11px] font-semibold ${alpha > 0.55 ? "text-white" : "text-[#344054]"}`}>
-              {CATEGORY_LABEL[c]}
-            </p>
-            <p className={`text-sm font-semibold ${alpha > 0.55 ? "text-white" : "text-[#101D37]"}`}>{n}</p>
-          </div>
-        );
-      })}
     </div>
   );
 }
@@ -216,9 +193,6 @@ export function SourceTargets({ counts, targets }: {
   return (
     <div>
       <h3 className="text-sm font-semibold text-[#101D37]">Sources by category</h3>
-      <p className="mt-1 text-xs text-[#667085]">
-        Sources collected against the target range for each category.
-      </p>
       <ul className="mt-3 grid w-full grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2">
         {CATEGORIES.map((c) => {
           const n = counts[c] ?? 0;
@@ -275,11 +249,9 @@ export function SignalAssessmentBlock({ assessment, detail }: {
       {assessment.impact && (
         <p className="mt-1 text-sm text-[#667085]">Impact: {assessment.impact}</p>
       )}
-      <p className="mt-1 text-xs text-[#667085]">
-        Severity {assessment.severity} · relevance {assessment.relevance} · confidence{" "}
-        {assessment.confidence}
-        {assessment.model ? ` · assessed by ${assessment.model}` : ""}
-      </p>
+      {assessment.model && (
+        <p className="mt-1 text-xs text-[#667085]">Assessed by {assessment.model}</p>
+      )}
     </div>
   );
 }
