@@ -12,13 +12,14 @@ export const SOURCE_CATEGORIES = ["academic", "standards", "industry", "manufact
     of them: it has no official API, so it is shown disabled below rather than faked. */
 /** The four search providers are on by default; Unpaywall only resolves open-access PDFs
     for papers already found, so it starts off (the server's stored default). */
-export const DEFAULT_PROVIDERS = ["openalex", "europepmc", "crossref", "semantic_scholar"];
+export const DEFAULT_PROVIDERS = ["openalex", "europepmc", "crossref", "semantic_scholar", "public_web"];
 export const SOURCE_PROVIDERS: { id: string; label: string; hint?: string }[] = [
   { id: "openalex", label: "OpenAlex" },
   { id: "europepmc", label: "Europe PMC" },
   { id: "crossref", label: "Crossref" },
   { id: "semantic_scholar", label: "Semantic Scholar" },
   { id: "unpaywall", label: "Unpaywall", hint: "open-access PDFs" },
+  { id: "public_web", label: "Public pages", hint: "manufacturer / standards / industry / commercial" },
 ];
 
 const calmNote = "rounded-[10px] border border-[#EDEDF0] bg-[#FAFAFA] px-3 py-2 text-sm text-[#344054]";
