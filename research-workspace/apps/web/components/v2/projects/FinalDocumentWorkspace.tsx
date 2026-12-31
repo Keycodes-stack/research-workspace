@@ -181,7 +181,7 @@ export default function FinalDocumentWorkspace({ id }: { id: string }) {
       </div>
 
       {/* The document in the same Word editor as the work package Workspace. */}
-      <FinalDocEditor key={report.id} projectId={id} report={report}
+      <FinalDocEditor key={report.id} projectId={id} report={report} threadOpen={threadOpen}
         documentText={documentText(report, finalDocument)}
         onSaved={(saved, createdNew) => {
           if (createdNew) {
