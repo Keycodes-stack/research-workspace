@@ -40,6 +40,11 @@ def _clean(value, limit: int = 2000) -> str:
 
 def _professional(value, limit: int = 8000) -> str:
     """Synthesis prose in research-report language: no system/model jargon."""
+    if isinstance(value, str) and value.strip().startswith("{"):
+        parsed = _as_dict(value)
+        if parsed:
+            value = " ".join(str(v) for v in parsed.values()
+                             if isinstance(v, str) and v.strip())
     text = _clean(value, limit)
     for pattern, repl in (
         (r"\bModel A\b", "the first reviewer"), (r"\bModel B\b", "the second reviewer"),
@@ -121,6 +126,28 @@ def _finding_detail(item: dict, number: int) -> list[str]:
     return lines
 
 
+def _brief_text(brief) -> str:
+    """Work-package brief as report prose. Wizard briefs are stored as a JSON
+    string ({objective, workstream:{output,...}, approach}); never print raw JSON."""
+    if isinstance(brief, dict):
+        data = brief
+    elif isinstance(brief, str) and brief.strip().startswith("{"):
+        data = _as_dict(brief)
+        if not data:
+            return ""
+    else:
+        return _clean(brief, 1200)
+    workstream = _as_dict(data.get("workstream"))
+    bits = []
+    if data.get("objective"):
+        bits.append(_clean(data["objective"], 900))
+    if workstream.get("output"):
+        bits.append(f"Deliverable: {_clean(workstream['output'], 300)}.")
+    if data.get("approach"):
+        bits.append(_clean(data["approach"], 600))
+    return " ".join(bits)
+
+
 def _package_chapter(number: int, wp: dict, found: list[dict]) -> list[str]:
     code = wp.get("code") or f"WP-{number}"
     status = wp.get("run_status") or wp.get("status") or "not_started"
@@ -129,8 +156,9 @@ def _package_chapter(number: int, wp: dict, found: list[dict]) -> list[str]:
     verified = sum(1 for i in found if i.get("status") == "verified")
     confirmed = sum(1 for i in found if i.get("confirmed"))
     lines = [f"## {number + 2}. {code} — {wp.get('title')}", ""]
-    if wp.get("brief"):
-        lines += [f"**Objective.** {_clean(wp['brief'], 1200)}", ""]
+    brief_text = _brief_text(wp.get("brief"))
+    if brief_text:
+        lines += [f"**Objective.** {brief_text}", ""]
     lines += ["| Research done | Count |", "|---|---|",
               f"| Run status | {status} |",
               f"| Papers read | {wp.get('papers_read') or 0} |",
