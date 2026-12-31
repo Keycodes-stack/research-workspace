@@ -143,7 +143,7 @@ def test_final_document_deliverables_gaps_and_panel_table():
                     "Risk register", "Decision report", "Monitoring",
                     "Limitations & evidence gaps", "References",
                     "Appendix: evidence index",
-                    "Panel of models comparison", "### Operating boundaries"):
+                    "Independent review comparison", "### Operating boundaries"):
         assert section in doc, section
     assert "supported_by_both" in doc and "Verify sources" in doc
     assert "Evidence gap" in doc                       # manufacturing/financial have no findings
