@@ -227,6 +227,8 @@ async def build_session_sources(
                 sid = await pool.fetchval(
                     INSERT_SOURCE, project_id, p.origin, p.doi, p.title, p.authors, p.venue,
                     p.year, p.cited_by_count, p.abstract, p.source_url, p.pdf_url, in_library,
+                    getattr(p, "category", None) or "academic",
+                    getattr(p, "provider", None) or p.origin,
                 )
                 if sid is None:  # same DOI already in this project: reuse its stored state
                     row = await pool.fetchrow(
