@@ -1,11 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { FinalDocumentView } from "@/components/v2/projects/FinalDocument";
 import { api } from "@/lib/api";
-import type { DecisionReport, FinalDocument, MonitoringDashboard } from "@/lib/types";
+import type { MonitoringDashboard } from "@/lib/types";
 import {
-  ANGLE_LABEL, AssessmentChips, AngleBars, CATEGORY_LABEL, HeatStrip, PANEL_BTN, PANEL_BTN_PRIMARY,
+  ANGLE_LABEL, AssessmentChips, AngleBars, CATEGORY_LABEL, PANEL_BTN,
   PANEL_CARD, PANEL_CHIP, PANEL_CHIP_ACTIVE, PANEL_H2, PANEL_NOTE, RadarChart,
   SignalAssessmentBlock, SourceTargets, Timeline,
 } from "./Radar";
@@ -16,9 +15,6 @@ const card = PANEL_CARD;
 
 export default function MonitoringPanel({ id }: { id: string }) {
   const [data, setData] = useState<MonitoringDashboard | null>(null);
-  const [report, setReport] = useState<DecisionReport | null>(null);
-  const [finalDocument, setFinalDocument] = useState<FinalDocument | string | null>(null);
-  const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [category, setCategory] = useState<string>("all");
@@ -26,11 +22,6 @@ export default function MonitoringPanel({ id }: { id: string }) {
   const load = useCallback(() => {
     api.monitoring(id).then((d) => { setData(d); setError(null); })
       .catch(() => setError("Could not load monitoring just now. Please try again."));
-    api.decision(id).then((d) => {
-      setReport(d.report);
-      setFinalDocument(d.final_document ?? d.report?.final_document ?? null);
-      setNote(d.limitations_note);
-    }).catch(() => {});
   }, [id]);
   useEffect(() => { load(); }, [load]);
 
@@ -71,18 +62,10 @@ export default function MonitoringPanel({ id }: { id: string }) {
             {data.settings.last_result && ` ${data.settings.last_result}`}
           </p>
         )}
-        <p className="mt-1 text-sm text-[#667085]">
-          New evidence creates a review signal only. It never changes findings or the decision by itself.
-        </p>
         {data && (
           <div className="mt-4 border-t border-[#EDEDF0] pt-4">
             <SourceTargets counts={data.source_categories} targets={data.source_targets} />
           </div>
-        )}
-        {data && data.signals_by_day.length > 0 && (
-          <p className="mt-2 text-xs text-[#667085]">
-            Signals by day: {data.signals_by_day.map((d) => `${d.day}: ${d.count}`).join(" · ")}
-          </p>
         )}
       </section>
 
@@ -100,23 +83,11 @@ export default function MonitoringPanel({ id }: { id: string }) {
             ) : null;
           })}
           <div className="mt-4 grid w-full grid-cols-1 gap-6 lg:grid-cols-2">
-            <div>
-              <RadarChart
-                values={Object.fromEntries(["academic","standards","industry","manufacturer","commercial"]
-                  .map((c) => [c, data.signals.filter((x) => x.category === c).length]))}
-                sources={data.source_categories} />
-              <div className="mt-3">
-                <HeatStrip values={Object.fromEntries(["academic","standards","industry","manufacturer","commercial"]
-                  .map((c) => [c, data.signals.filter((x) => x.category === c).length]))} />
-              </div>
-            </div>
+            <RadarChart values={data.signal_categories ?? {}} sources={data.source_categories} />
             <div className="flex flex-col gap-5">
               <div>
                 <h3 className="mb-2 text-sm font-semibold text-[#101D37]">Search angles finding evidence</h3>
-                <AngleBars angles={data.signals.reduce<Record<string, number>>((acc, x) => {
-                  if (x.angle) acc[x.angle] = (acc[x.angle] ?? 0) + 1;
-                  return acc;
-                }, {})} />
+                <AngleBars angles={data.signal_angles ?? {}} />
               </div>
               <div>
                 <h3 className="mb-2 text-sm font-semibold text-[#101D37]">Signal timeline</h3>
@@ -192,41 +163,6 @@ export default function MonitoringPanel({ id }: { id: string }) {
         )}
       </section>
 
-      <section className={card}>
-        <div className="flex flex-wrap items-center gap-3">
-          <h2 className={PANEL_H2}>Final judge document</h2>
-          <span className="flex-1" />
-          <button type="button" className={btn} disabled={busy !== null}
-            onClick={() => act("gen", async () => {
-              const d = await api.decisionGenerate(id);
-              setReport(d.report);
-              setFinalDocument(d.final_document ?? d.report?.final_document ?? null);
-              setNote(d.limitations_note);
-            })}>
-            {busy === "gen" ? "Generating..." : "Generate from approved findings"}
-          </button>
-          {report && report.status === "draft" && (
-            <button type="button" className={PANEL_BTN_PRIMARY} disabled={busy !== null}
-              onClick={() => act("approve", async () => {
-                const d = await api.decisionApprove(id, report.id);
-                setReport(d.report);
-                setFinalDocument(d.final_document ?? d.report?.final_document ?? finalDocument);
-              })}>
-              Approve final document
-            </button>
-          )}
-        </div>
-        {report ? (
-          <div className="mt-3">
-            <FinalDocumentView projectId={id} report={report} finalDocument={finalDocument} limitationsNote={note} />
-          </div>
-        ) : (
-          <p className="mt-3 text-sm text-[#667085]">
-            No final document yet. It appears here when the full research finishes its synthesis
-            step, or generate one from the project findings; a human must approve it before it is final.
-          </p>
-        )}
-      </section>
     </div>
   );
 }
