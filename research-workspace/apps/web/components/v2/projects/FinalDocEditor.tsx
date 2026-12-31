@@ -75,6 +75,7 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
   const [tracking, setTracking] = useState(false);
   const [props, setProps] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
+  const linkingRef = useRef(false);
 
   /* An edited copy saved by the old conversion has table rows as "a | b"
    * paragraphs and no real tables; offer rebuilding it from the document. */
@@ -153,14 +154,67 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
     try { de()?.fitPage("FitPageWidth"); } catch { /* editor not ready */ }
   };
 
+  /* Refit now and again after layout settles — thread/comments toggling
+   * animates the grid, and a single immediate fit can measure the old width
+   * and leave text cut on the right. */
+  const fitSoon = () => {
+    fitWidth();
+    requestAnimationFrame(() => fitWidth());
+    setTimeout(() => fitWidth(), 350);
+  };
+
+  /* Evidence tags and source URLs are plain text in the stored document, so
+   * links are applied in the editor after open (same approach as finding
+   * links in the work package editor): "Evidence 048" opens the project
+   * evidence page, a bare https URL opens the source. Display text is never
+   * rewritten, already-linked text is skipped, and linking never triggers
+   * an autosave (it must not turn an approved version into a draft). */
+  const applyLinks = () => {
+    const e = de();
+    if (!e) return;
+    const urls = [...new Set(documentText.match(/https?:\/\/[^\s|)]+/g) ?? [])]
+      .map((u) => u.replace(/[.,;]+$/, ""));
+    const tags = [...new Set(documentText.match(/Evidence \d{3}/g) ?? [])];
+    const evidenceUrl = `${window.location.origin}/projects/${projectId}/evidence`;
+    linkingRef.current = true;
+    try {
+      const linkAll = (text: string, url: string) => {
+        try {
+          e.search.findAll(text);
+          const results = e.search.searchResults;
+          if (!results) return;
+          for (let i = results.length - 1; i >= 0; i--) {
+            try {
+              results.index = i;
+              results.navigate();
+              if (e.selection.getHyperlinkField()) continue;
+              e.editor.insertHyperlink(url, text);
+            } catch { /* one occurrence failing must not stop the rest */ }
+          }
+        } catch { /* text not found */ }
+      };
+      for (const url of urls) linkAll(url, url);
+      for (const tag of tags) linkAll(tag, evidenceUrl);
+    } finally {
+      try {
+        e.search.clearSearchHighlight();
+        e.selection.moveToDocumentStart();
+      } catch { /* editor gone */ }
+      linkingRef.current = false;
+      lastSaved.current = e.serialize();
+    }
+  };
+
   const onCreated = () => {
     const c = ref.current;
     if (!c) return;
     try { c.documentEditor.open(initialSfdt); }
     catch { c.documentEditor.open(INITIAL_SFDT); }
     c.documentEditor.documentName = "Final document";
+    c.documentEditor.useCtrlClickToFollowHyperlink = false;
     c.ribbon?.showTab("Developer", false);
-    fitWidth();
+    applyLinks();
+    fitSoon();
     lastSaved.current = c.documentEditor.serialize();
     readQuotes();
     sync();
@@ -181,15 +235,23 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
     let first = true;
     const ro = new ResizeObserver(() => {
       if (first) { first = false; return; }
-      if (ready.current) fitWidth();
+      if (ready.current) fitSoon();
     });
     ro.observe(host);
-    return () => ro.disconnect();
+    const onResize = () => { if (ready.current) fitSoon(); };
+    window.addEventListener("resize", onResize);
+    return () => { ro.disconnect(); window.removeEventListener("resize", onResize); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /* Comments/properties panels shrink the editor; refit after they toggle. */
+  useEffect(() => {
+    if (ready.current) fitSoon();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panel, props]);
+
   const onChange = () => {
-    if (!ready.current) return;
+    if (!ready.current || linkingRef.current) return;
     hidePane();
     sync();
     scheduleSave();
