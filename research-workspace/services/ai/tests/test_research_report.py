@@ -39,7 +39,7 @@ def test_research_report_structure_and_real_counts():
     assert "Can composite pipes replace carbon steel?" in doc
     assert "## Contents" in doc and "1. Executive summary" in doc
     assert "## 2. Research methodology" in doc
-    assert "| Papers read by the models | 8 |" in doc
+    assert "| Sources reviewed | 8 |" in doc
     assert "| Targeted queries generated | 1 |" in doc
     assert "Compat cohere/command-a-plus" in doc
     assert "Gemini gemini-3.5-flash-lite" in doc
@@ -49,9 +49,10 @@ def test_research_report_structure_and_real_counts():
     assert "WP-2 — Technical Feasibility" in doc
     assert "Assess technical performance." in doc
     assert "RTP sour service limits" in doc
-    assert "Confirmed by both models" in doc
+    assert "Independently corroborated" in doc
+    assert "Model A" not in doc and "Judge" not in doc
     assert "no corrosion after 5 years" in doc
     # references numbered with DOI, appendix with evidence id
-    assert "[1] Smith, J. A paper. SPE Journal. (2024). https://doi.org/10.1000/xyz" in doc
+    assert "[1] Smith, J. (2024). A paper. SPE Journal. https://doi.org/10.1000/xyz" in doc
     assert "Appendix: evidence index" in doc and "Evidence 001" in doc
     assert "Recommendation: Go" not in doc.replace("Conditional Go", "").replace("No-Go", "")
