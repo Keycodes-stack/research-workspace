@@ -166,7 +166,7 @@ export function FinalDocumentView({ projectId, report, finalDocument, limitation
   // the document itself has no panel section (older documents).
   const docHasPanel = [docText, doc?.decision, doc?.monitoring,
     ...(doc?.sections ?? []).map((s) => s.body || s.text)]
-    .some((t) => typeof t === "string" && /panel of models/i.test(t));
+    .some((t) => typeof t === "string" && /(panel of models|independent review comparison)/i.test(t));
 
   return <div>
     <div className="flex flex-wrap items-center gap-2">
@@ -281,7 +281,7 @@ export default function FinalDocumentPanel({ projectId, refreshKey = 0 }: { proj
 
   return <section className="flex w-full flex-wrap items-center gap-3 rounded-[20px] border border-[#EDEDF0] bg-white p-5">
     <div className="min-w-0">
-      <h2 className="text-lg font-semibold text-[#101D37]">Final judge document</h2>
+      <h2 className="text-lg font-semibold text-[#101D37]">Final research report</h2>
       <p className="mt-0.5 text-sm text-[#667085]">
         {new Date(report.created_at).toLocaleString("en-GB", {
           day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
