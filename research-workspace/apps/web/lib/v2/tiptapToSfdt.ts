@@ -144,7 +144,8 @@ export function markdownToSfdt(text: string): string {
     tableRows = [];
   };
   const inlines = (line: string): Inline[] =>
-    line.split(/(\*\*[^*]+\*\*)/g).filter(Boolean).map((part) =>
+    line.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, "$1 ($2)")
+      .split(/(\*\*[^*]+\*\*)/g).filter(Boolean).map((part) =>
       part.startsWith("**") && part.endsWith("**")
         ? { text: part.slice(2, -2), characterFormat: { bold: true } }
         : { text: part });
