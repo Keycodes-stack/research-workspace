@@ -88,12 +88,8 @@ export default function SourceSelection({ projectId }: { projectId: string }) {
 
   const box = "flex items-center gap-2 rounded-[10px] border border-[#EDEDF0] px-3 py-2 text-sm text-[#344054]";
 
-  return <div className="mt-5 border-t border-[#EDEDF0] pt-4">
-    <h3 className="text-sm font-semibold text-[#101D37]">Sources for this research</h3>
-    <p className="mt-1 text-sm text-[#667085]">
-      Choose the source categories and providers the research may search. The four search
-      providers and every category start selected; narrow them here.
-    </p>
+  return <details className="mt-4 border-t border-[#EDEDF0] pt-3">
+    <summary className="cursor-pointer text-sm font-semibold text-[#101D37]">Sources</summary>
     <div className="mt-3 grid gap-4 md:grid-cols-2">
       <fieldset>
         <legend className="text-xs font-medium text-[#667085]">Categories</legend>
@@ -121,8 +117,7 @@ export default function SourceSelection({ projectId }: { projectId: string }) {
       </fieldset>
     </div>
     {(categories.length === 0 || providers.length === 0) && <p className="mt-3 text-sm text-[#667085]">
-      Nothing is selected in one list — the research would have nowhere to search. Select at
-      least one category and one provider.
+Select at least one category and one provider.
     </p>}
     <div className="mt-3 flex flex-wrap items-center gap-3">
       <button type="button" onClick={() => void save()} disabled={saving || !loaded || !dirty}
@@ -130,8 +125,7 @@ export default function SourceSelection({ projectId }: { projectId: string }) {
         {saving ? "Saving…" : "Save source selection"}
       </button>
       <span className="text-sm text-[#667085]">
-        Selected: {categories.length} of {SOURCE_CATEGORIES.length} categories · {providers.length} of {SOURCE_PROVIDERS.length} providers.
-        Papers read for this project appear in its{" "}
+{categories.length}/{SOURCE_CATEGORIES.length} categories · {providers.length}/{SOURCE_PROVIDERS.length} providers ·{" "}
         <Link href={`${V2}/projects/${projectId}/evidence`} className="font-medium text-blue no-underline">Evidence</Link>
         {" "}and the{" "}
         <Link href={`${V2}/knowledge`} className="font-medium text-blue no-underline">Knowledge Library</Link>.
@@ -141,5 +135,5 @@ export default function SourceSelection({ projectId }: { projectId: string }) {
       {note}
       {note.includes("could not be saved") && <button type="button" className="ml-2 font-semibold" onClick={() => void save()}>Try again</button>}
     </p>}
-  </div>;
+  </details>;
 }
