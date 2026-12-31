@@ -10,13 +10,11 @@ import {
   Folder,
   HomeLine,
   LogOut01,
-  Settings02,
   Signal01,
 } from "@untitledui/icons";
 import {
   Calendar03Icon,
   Mortarboard02Icon,
-  Notification01Icon,
   UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import Icon, { huge, untitled, type AnyIcon } from "./Icon";
@@ -35,9 +33,7 @@ const MAIN_MENU: Item[] = [
 ];
 
 const OTHER_MENU: Item[] = [
-  { label: "Notifications", href: null, icon: huge(Notification01Icon) },
   { label: "Organization & Access", href: "/organization", icon: huge(UserGroupIcon) },
-  { label: "Settings", href: null, icon: untitled(Settings02) },
 ];
 
 /* Figma "MAIN MENU" label: Inter 10 / 150%, 500, uppercase, +10%, #CECECE */
