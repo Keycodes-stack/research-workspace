@@ -174,9 +174,9 @@ def panel_comparison_rows(run: dict | None, findings: list[dict] | None = None,
 def panel_comparison_table(rows: list[dict]) -> str:
     """The comparison rows as a Markdown table for the final document."""
     if not rows:
-        return ("Evidence gap: no panel-of-models comparison data is stored yet "
-                "(no work package run has recorded Model A / Model B claims).")
-    lines = ["| Topic / failure mechanism | Model A claim | Model B claim | Evidence status | Action |",
+        return ("Evidence gap: no independent-review comparison data is stored yet "
+                "(no work package run has recorded review claims yet).")
+    lines = ["| Topic / failure mechanism | First review | Second review | Evidence status | Action |",
              "|---|---|---|---|---|"]
     for row in rows:
         cell = lambda v: _clean(v, 240).replace("|", "/") or "—"
@@ -254,7 +254,7 @@ def boundary_table(findings: list[dict]) -> str:
         says = (f"{example['evidence']}: {example['claim']}" if example
                 else "Evidence gap — no finding covers this parameter yet.")
         lines.append(f"| {row['label']} | {row['status']} | {row['findings']} "
-                     f"({row['verified']} verified, {row['confirmed']} confirmed by both models) | "
+                     f"({row['verified']} verified, {row['confirmed']} independently corroborated) | "
                      f"{says.replace('|', '/')} |")
     lines.append("")
     lines.append("Composite/non-metallic is not assumed better than carbon steel on any "
@@ -375,8 +375,8 @@ LIMITATION_CHALLENGES = (
     {"challenge": "Manufacturer bias", "severity": "medium",
      "why": "Product performance claims may not have independent verification.",
      "system_did": "Labels manufacturer sources as their own category, and a finding is "
-                   "only confirmed when both models verify it against quoted passages; "
-                   "single-model findings stay pending.",
+                   "only confirmed when both independent reviews verify it against quoted passages; "
+                   "single-review findings stay pending.",
      "remaining": "Manufacturer claims still need independent test evidence before they "
                   "can carry a qualification decision."},
 )
