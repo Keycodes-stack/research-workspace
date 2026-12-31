@@ -43,6 +43,9 @@ def _out(row) -> dict:
 
 
 _SECTION_KEYS = {
+    "executive summary": "executive_summary",
+    "research methodology": "methodology",
+    "references": "references",
     "research report": "research_report",
     "material comparison": "material_comparison",
     "composite vs carbon steel comparison": "material_comparison",
@@ -78,7 +81,11 @@ def parse_final_document(text: str | None) -> dict:
     parts = re.split(r"(?m)^##\s+", text)
     for part in parts[1:]:
         heading, _, body = part.partition("\n")
-        key = _SECTION_KEYS.get(heading.strip().lower())
+        # Research-report chapters are numbered ("9. Material comparison",
+        # "15. Appendix: evidence index"); strip the number for the key lookup.
+        plain = re.sub(r"^\d+\.\s+", "", heading.strip().lower())
+        plain = plain.replace("appendix: ", "")
+        key = _SECTION_KEYS.get(plain)
         if key and key not in sections:
             sections[key] = body.strip()
         elif heading.strip():
