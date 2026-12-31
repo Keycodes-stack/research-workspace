@@ -683,7 +683,7 @@ def _source_key(item: dict[str, Any]) -> str:
 
 def _findings_lines(items: list[dict[str, Any]]) -> list[str]:
     """One line per finding: the claim with the [n] number of its source (numbered in order of first appearance),
-    plus " (one model only)" when the claim was not confirmed by both models. The tiptap and SFDT paths share
+    plus " (single review)" when the claim was not confirmed by both models. The tiptap and SFDT paths share
     this, so the two formats can never disagree about a finding's text. Lines are capped at 600 characters, the
     same cap the tiptap path applies."""
     if not items:
@@ -693,7 +693,7 @@ def _findings_lines(items: list[dict[str, Any]]) -> list[str]:
         numbers.setdefault(_source_key(it), len(numbers) + 1)
     lines = []
     for it in items:
-        note = "" if it.get("confirmed") else " (one model only)"
+        note = "" if it.get("confirmed") else " (single review)"
         lines.append(f"{it['claim_text']} [{numbers[_source_key(it)]}]{note}"[:600])
     return lines
 
@@ -823,7 +823,7 @@ def references_block(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         year = f" ({e['year']})" if e["year"] else ""
         ref = f" {e['ref']}." if e["ref"] else ""
         accessed = f" Accessed {e['accessed']}." if e["accessed"] else ""
-        verdict = "confirmed by both models" if e["both"] else "single model"
+        verdict = "independently corroborated" if e["both"] else "single review"
         entries.append({"type": "listItem", "content": [_text_block(
             "paragraph", f"[{n}] {e['title']}{year}.{ref}{accessed} {verdict}.")]})
     nodes.append({"type": "bulletList", "content": entries})
