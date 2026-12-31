@@ -236,6 +236,19 @@ def _with_relevance(papers: list[Paper], offset: int = 0, total: int | None = No
     return papers
 
 
+def _truncate(papers: list[Paper], limit: int) -> list[Paper]:
+    """Top `limit` by score, plus every curated public page beyond the cut.
+
+    Public manufacturer/standards/industry/commercial pages carry no citation
+    score, so a plain top-N cut drops exactly the categories they exist for
+    (monitoring checks produced no manufacturer/standards signals at all).
+    They are keyword-gated to the topic before fetching, so they stay."""
+    head = papers[:limit]
+    seen = {id(p) for p in head}
+    return head + [p for p in papers[limit:]
+                   if p.provider == PUBLIC_PROVIDER and id(p) not in seen]
+
+
 async def search_papers(
     question: str,
     *,
@@ -322,7 +335,7 @@ async def search_papers(
             # The project's category selection: only these kinds of source are kept.
             papers = [p for p in papers if p.category in set(categories)]
         papers.sort(key=lambda p: (p.score, p.cited_by_count), reverse=True)
-        papers = papers[:limit]
+        papers = _truncate(papers, limit)
         if "unpaywall" in selected:
             await _resolve_unpaywall(client, papers, contact_email, errors)
         europe_failed = any(name == "europe_pmc" and isinstance(res, BaseException)
@@ -393,7 +406,7 @@ async def search_papers_multi(queries: list[str], *, contact_email: str = "", li
             errors += res.errors
     papers = merge_papers(*lists)
     papers.sort(key=lambda p: (p.score, p.cited_by_count), reverse=True)
-    papers = papers[:limit]
+    papers = _truncate(papers, limit)
     stats = {"queries": queries, "found": len(papers),
              "per_query": [len(x) for x in lists]}
     return DiscoveryResult(papers=papers, dropped=[], stats=stats, errors=errors)
