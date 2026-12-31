@@ -62,6 +62,9 @@ export type MonitoringDashboard = {
   counts: { unread: number; total: number; last_7_days: number };
   signals_by_day: { day: string; count: number }[];
   source_categories: Record<string, number>;
+  /** Whole-table signal counts for the radar (the signals list itself is capped). */
+  signal_categories?: Record<string, number>;
+  signal_angles?: Record<string, number>;
   /** Per-category source targets, when the server sends them (UI constants otherwise). */
   source_targets?: SourceTargets | null;
   gates?: DecisionGateInfo[];
