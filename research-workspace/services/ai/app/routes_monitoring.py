@@ -48,6 +48,8 @@ _SECTION_KEYS = {
     "references": "references",
     "research report": "research_report",
     "material comparison": "material_comparison",
+    "independent review comparison": "model_comparison_section",
+    "panel of models comparison": "model_comparison_section",
     "composite vs carbon steel comparison": "material_comparison",
     "manufacturing assessment": "manufacturing",
     "manufacturing": "manufacturing",
