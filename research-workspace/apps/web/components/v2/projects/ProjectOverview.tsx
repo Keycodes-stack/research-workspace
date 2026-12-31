@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import TopBar from "@/components/v2/dashboard/TopBar";
@@ -12,7 +11,7 @@ import PipelinePanel from "@/components/v2/projects/PipelinePanel";
 import { ResearchFlowPanel } from "@/components/v2/projects/ResearchFlow";
 import FinalDocumentPanel from "@/components/v2/projects/FinalDocument";
 import RefinementBar from "@/components/v2/projects/RefinementBar";
-import { GATE_STATUSES, STATUS_CLS, Stat, charterOf, dateLabel, priorityChip, projectText } from "@/components/v2/projects/overviewShared";
+import { GATE_STATUSES, Stat, charterOf, dateLabel, priorityChip, projectText } from "@/components/v2/projects/overviewShared";
 import { api, httpStatusOf } from "@/lib/api";
 import { researchChatThreadId } from "@/lib/v2/researchChat";
 import { workPackage, type WorkPackage } from "@/lib/workPackages";
@@ -245,7 +244,6 @@ export default function ProjectOverview({ id }: { id: string }) {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h1 className="text-2xl font-semibold tracking-[-0.02em] text-[#101D37] sm:text-3xl">{project.name}</h1>
-              <p className="mt-1 text-sm text-[#667085]">{text("objective") || "Project overview."}</p>
             </div>
             <div className="flex flex-col items-end gap-1">
               <button type="button" onClick={download} className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2.5 text-sm font-semibold text-[#101D37]">Download Word document</button>
@@ -261,7 +259,52 @@ export default function ProjectOverview({ id }: { id: string }) {
             <Stat value={String(gates.length)} label="Decision Gates" />
           </section>
 
-          <ResearchFlowPanel projectId={id} question={text("objective")} refreshKey={finalDocKey} />
+          <ResearchFlowPanel projectId={id} question={text("objective")} refreshKey={finalDocKey}
+            packages={tasks === null ? null : packages.map((wp) => ({
+              id: wp.id, title: wp.title, code: wp.code, owner: wp.owner, department: wp.department,
+              status: displayStatus(wp),
+              sources: sourceCounts[wp.id] ? `${sourceCounts[wp.id].papers} papers · ${sourceCounts[wp.id].uploads} uploads` : "—",
+              chatLabel: opening[wp.id] ? "Opening…" : "Chat",
+              runLabel: !runsLoaded ? "Loading…" : starting[wp.id] ? "Starting…" : researchLabel(runStatus[wp.id]),
+              chatDisabled: !!opening[wp.id],
+              runDisabled: !runsLoaded || !!starting[wp.id] || runStatus[wp.id] === "queued" || runStatus[wp.id] === "running",
+              onChat: () => void openChat(wp.id),
+              onRun: () => void startResearch(wp.id),
+            }))}
+            headerActions={<div className="flex flex-wrap items-center gap-2">
+              <button type="button" onClick={() => void suggest()} disabled={suggesting}
+                className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2 text-sm font-semibold text-[#101D37] disabled:opacity-60">
+                {suggesting ? "Suggesting…" : "Suggest with AI"}
+              </button>
+              <NewWorkPackage projectId={id} onCreated={reloadTasks} />
+            </div>}>
+          {suggestions !== null && <div className="mt-4 rounded-[14px] border border-[#EDEDF0] bg-[#FAFAFA] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-[#101D37]">Suggested work packages</h3>
+              {suggestions.length > 0 && <button type="button" onClick={() => void addAllSuggestions()} disabled={addingAll}
+                className="rounded-[10px] border border-[#EDEDF0] bg-white px-3 py-1.5 text-xs font-semibold text-[#101D37] disabled:opacity-60">
+                {addingAll ? "Adding…" : "Add all"}
+              </button>}
+            </div>
+            {suggestions.length === 0
+              ? <p className="mt-2 text-sm text-[#667085]">{suggestReply || "No work packages were suggested."}</p>
+              : <ul className="mt-3 flex flex-col gap-3">
+                {suggestions.map((s, i) => <li key={`${s.title}-${i}`} className="rounded-[10px] border border-[#EDEDF0] bg-white p-3">
+                  <p className="text-sm font-semibold text-[#101D37]">{s.title}</p>
+                  {s.brief && <p className="mt-1 text-sm text-[#667085]">{s.brief}</p>}
+                  <div className="mt-2 flex justify-end">
+                    <button type="button" onClick={() => void addSuggestion(i)} disabled={adding[i]}
+                      className="rounded-[10px] bg-blue px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">
+                      {adding[i] ? "Adding…" : `Add ${s.title}`}
+                    </button>
+                  </div>
+                </li>)}
+              </ul>}
+          </div>}
+          {suggestError && <p role="alert" className="mt-3 text-sm text-[#B42318]">{suggestError}</p>}
+            {tasksError && <p role="alert" className="mt-3 text-sm text-[#B42318]">Could not load work packages: {tasksError}</p>}
+            {researchError && <p role="alert" className="mt-3 text-sm text-[#B42318]">{researchError}</p>}
+          </ResearchFlowPanel>
 
           <PipelinePanel projectId={id} workPackageCount={tasks === null ? null : tasks.length} onChanged={reloadAfterPipeline} />
 
@@ -287,61 +330,6 @@ export default function ProjectOverview({ id }: { id: string }) {
               </li>)}
             </ul>}
             {gateError && <p role="alert" className="mt-3 text-sm text-[#B42318]">{gateError}</p>}
-          </section>
-
-          <section className="rounded-[20px] border border-[#EDEDF0] bg-white p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-lg font-semibold text-[#101D37]">Work Packages</h2>
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => void suggest()} disabled={suggesting}
-                  className="rounded-[10px] border border-[#EDEDF0] bg-white px-4 py-2 text-sm font-semibold text-[#101D37] disabled:opacity-60">
-                  {suggesting ? "Suggesting…" : "Suggest with AI"}
-                </button>
-                <NewWorkPackage projectId={id} onCreated={reloadTasks} />
-              </div>
-            </div>
-            {suggestions !== null && <div className="mt-4 rounded-[14px] border border-[#EDEDF0] bg-[#FAFAFA] p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-[#101D37]">Suggested work packages</h3>
-                {suggestions.length > 0 && <button type="button" onClick={() => void addAllSuggestions()} disabled={addingAll}
-                  className="rounded-[10px] border border-[#EDEDF0] bg-white px-3 py-1.5 text-xs font-semibold text-[#101D37] disabled:opacity-60">
-                  {addingAll ? "Adding…" : "Add all"}
-                </button>}
-              </div>
-              {suggestions.length === 0
-                ? <p className="mt-2 text-sm text-[#667085]">{suggestReply || "No work packages were suggested."}</p>
-                : <ul className="mt-3 flex flex-col gap-3">
-                  {suggestions.map((s, i) => <li key={`${s.title}-${i}`} className="rounded-[10px] border border-[#EDEDF0] bg-white p-3">
-                    <p className="text-sm font-semibold text-[#101D37]">{s.title}</p>
-                    {s.brief && <p className="mt-1 text-sm text-[#667085]">{s.brief}</p>}
-                    <div className="mt-2 flex justify-end">
-                      <button type="button" onClick={() => void addSuggestion(i)} disabled={adding[i]}
-                        className="rounded-[10px] bg-blue px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">
-                        {adding[i] ? "Adding…" : `Add ${s.title}`}
-                      </button>
-                    </div>
-                  </li>)}
-                </ul>}
-            </div>}
-            {suggestError && <p role="alert" className="mt-3 text-sm text-[#B42318]">{suggestError}</p>}
-            {tasksError ? <p role="alert" className="mt-4 text-sm text-[#B42318]">Could not load work packages: {tasksError}</p> : tasks === null ? <p className="mt-4 text-sm text-[#667085]">Loading work packages…</p> : packages.length === 0 ? <p className="mt-4 text-sm text-[#667085]">No work packages yet.</p> : <table className="mt-4 w-full text-left text-sm">
-              <thead><tr className="border-b border-[#EDEDF0] text-xs text-[#667085]"><th className="py-2 font-medium">Work Package</th><th className="py-2 font-medium">Responsible</th><th className="py-2 font-medium">Status</th><th className="py-2 font-medium">Sources</th><th className="py-2 font-medium">Research</th></tr></thead>
-              <tbody>{packages.map((wp) => <tr key={wp.id} className="border-b border-[#EDEDF0] last:border-0">
-                <td className="py-3"><Link href={`${V2}/projects/${id}/work-packages/${wp.id}`} className="font-medium text-[#101D37] hover:text-blue">{wp.title}</Link>{wp.output && <p className="mt-0.5 text-xs text-[#667085]">{project.name} · {wp.output}</p>}</td>
-                <td className="py-3"><p className="text-[#344054]">{wp.owner}</p>{wp.department && <p className="mt-0.5 text-xs text-[#667085]">{wp.department}</p>}</td>
-                <td className="py-3"><span className={`rounded-md px-2 py-1 text-xs font-medium ${STATUS_CLS[displayStatus(wp)] ?? "bg-[#F2F4F7] text-[#475467]"}`}>{displayStatus(wp)}</span></td>
-                <td className="py-3 text-xs text-[#344054]">{sourceCounts[wp.id] ? `${sourceCounts[wp.id].papers} papers · ${sourceCounts[wp.id].uploads} uploads` : "—"}</td>
-                <td className="py-3">
-                  <span className="flex flex-wrap gap-2">
-                    <button type="button" onClick={() => void openChat(wp.id)} disabled={opening[wp.id]}
-                      className="rounded-[10px] border border-[#EDEDF0] bg-white px-3 py-1.5 text-xs font-semibold text-[#101D37] disabled:opacity-60">{opening[wp.id] ? "Opening…" : "Chat"}</button>
-                    <button type="button" onClick={() => void startResearch(wp.id)}
-                      disabled={!runsLoaded || starting[wp.id] || runStatus[wp.id] === "queued" || runStatus[wp.id] === "running"}
-                      className="rounded-[10px] bg-blue px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">{!runsLoaded ? "Loading…" : starting[wp.id] ? "Starting…" : researchLabel(runStatus[wp.id])}</button>
-                  </span>
-                </td>
-              </tr>)}</tbody>
-            </table>}{researchError && <p role="alert" className="mt-3 text-sm text-[#B42318]">{researchError}</p>}
           </section>
 
           <FinalDocumentPanel projectId={id} refreshKey={finalDocKey} />
