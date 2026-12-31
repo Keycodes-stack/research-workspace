@@ -249,6 +249,14 @@ async def monitoring_dashboard(project=Depends(project_for_user), pool=Depends(g
            GROUP BY day ORDER BY day""", pid)
     categories = await pool.fetch(
         """SELECT category, count(*) AS n FROM sources WHERE project_id=$1 GROUP BY category""", pid)
+    # Radar counts come from the whole table, not the 100-signal list above,
+    # so the chart always matches the database.
+    signal_categories = await pool.fetch(
+        """SELECT category, count(*) AS n FROM evidence_signals
+           WHERE project_id=$1 AND category IS NOT NULL GROUP BY category""", pid)
+    signal_angles = await pool.fetch(
+        """SELECT angle, count(*) AS n FROM evidence_signals
+           WHERE project_id=$1 AND angle IS NOT NULL GROUP BY angle""", pid)
     gates = await pool.fetch(
         """SELECT gate_name, target_date, status FROM decision_gates
            WHERE project_id=$1 ORDER BY target_date NULLS LAST LIMIT 5""", pid)
@@ -266,6 +274,8 @@ async def monitoring_dashboard(project=Depends(project_for_user), pool=Depends(g
         "counts": dict(counts),
         "signals_by_day": [{"day": str(r["day"]), "count": r["n"]} for r in by_day],
         "source_categories": {r["category"]: r["n"] for r in categories},
+        "signal_categories": {r["category"]: r["n"] for r in signal_categories},
+        "signal_angles": {r["angle"]: r["n"] for r in signal_angles},
         "source_targets": SOURCE_TARGETS,
         "category_progress": category_progress(
             {r["category"]: r["n"] for r in categories}),
