@@ -49,11 +49,10 @@ const fmtTime = (iso: string) => {
  * editing an approved version saves as a new draft version server-side, so
  * the approved original is never overwritten (onSaved receives that draft).
  */
-export default function FinalDocEditor({ projectId, report, documentText, threadOpen, onSaved }: {
+export default function FinalDocEditor({ projectId, report, documentText, onSaved }: {
   projectId: string;
   report: DecisionReport;
   documentText: string;
-  threadOpen: boolean;
   onSaved: (report: DecisionReport, createdNewVersion: boolean) => void;
 }) {
   const ref = useRef<DocumentEditorContainerComponent | null>(null);
@@ -220,12 +219,12 @@ export default function FinalDocEditor({ projectId, report, documentText, thread
     }
   };
 
-  /* Comments/properties panels and the external chat thread change the
-   * editor width; refit after any of them toggles, in both directions. */
+  /* Comments/properties panels change the editor width; refit after
+   * either toggles, in both directions. */
   useEffect(() => {
     if (ready.current) fitSoon();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [panel, props, threadOpen]);
+  }, [panel, props]);
 
   const onChange = () => {
     if (!ready.current || linkingRef.current) return;
