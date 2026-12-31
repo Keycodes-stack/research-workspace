@@ -23,9 +23,9 @@ export function statusChip(kind: AnswerKind, hasDifferences: boolean, oneModelOn
 export default function JudgeStatement({ text, chip }: { text: string; chip: keyof typeof CHIP }) {
   const c = CHIP[chip];
   return (
-    <section aria-label="Judge's statement" className="flex flex-col gap-2 rounded-xl border border-[#EDEDF0] bg-[#FAFAFA] p-3">
+    <section aria-label="Review summary" className="flex flex-col gap-2 rounded-xl border border-[#EDEDF0] bg-[#FAFAFA] p-3">
       <header className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold text-[#101D37]">Judge&apos;s statement</h3>
+        <h3 className="text-sm font-semibold text-[#101D37]">Review summary</h3>
         <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${c.tone}`}>{c.label}</span>
       </header>
       <p className="text-sm leading-[1.5] text-[#101D37]">{text}</p>
