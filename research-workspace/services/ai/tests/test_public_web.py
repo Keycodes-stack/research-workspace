@@ -110,3 +110,19 @@ def test_robots_disallow_skips_page():
     paper, error = asyncio.run(run())
     assert paper is None
     assert error.startswith("public_web:robots:")
+
+
+def test_truncate_keeps_public_pages_beyond_the_cut():
+    """Monitoring checks cut to the top papers by score; public pages score low
+    and were dropped, so manufacturer/standards signals never appeared."""
+    from app.retrieval.models import Paper
+    from app.retrieval.pipeline import _truncate
+    papers = [Paper(title=f"Paper {i}", origin="openalex", provider="openalex")
+              for i in range(60)]
+    public = [Paper(title="Maker page", origin="public_web", provider="public_web",
+                    category="manufacturer"),
+              Paper(title="Standard scope", origin="public_web", provider="public_web",
+                    category="standards")]
+    kept = _truncate(papers + public, 50)
+    assert len(kept) == 52
+    assert {p.title for p in kept[-2:]} == {"Maker page", "Standard scope"}
