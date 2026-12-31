@@ -218,9 +218,10 @@ export default function FinalDocumentWorkspace({ id }: { id: string }) {
           <p className="whitespace-pre-line">{m.content}</p>
           {m.citations?.length > 0 && <ul className="mt-2 flex flex-col gap-1 border-t border-[#EDEDF0] pt-2">
             {m.citations.map((c) => <li key={c.seq} className="text-xs text-[#667085]">
-              <span className="font-medium text-[#344054]">{c.label}</span>
+              <a href={`/projects/${id}/evidence`} className="font-medium text-blue underline underline-offset-2">{c.label}</a>
               {c.source_title ? <> · {c.source_title}</> : null}
-              {c.doi ? <> · DOI {c.doi}</> : null}
+              {c.doi ? <> · <a href={`https://doi.org/${c.doi}`} target="_blank" rel="noreferrer"
+                className="text-blue underline underline-offset-2">DOI {c.doi}</a></> : null}
             </li>)}
           </ul>}
         </div>)}
