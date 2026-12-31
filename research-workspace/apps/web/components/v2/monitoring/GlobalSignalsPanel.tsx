@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import type { MonitoringOverview } from "@/lib/types";
 import { V2 } from "@/lib/v2/routes";
 import {
-  ANGLE_LABEL, AssessmentChips, CATEGORY_LABEL, AngleBars, HeatStrip, PANEL_BTN, PANEL_CARD,
+  ANGLE_LABEL, AssessmentChips, CATEGORY_LABEL, AngleBars, PANEL_BTN, PANEL_CARD,
   PANEL_CHIP, PANEL_CHIP_ACTIVE, PANEL_H2, PANEL_NOTE, PANEL_SELECT, RadarChart,
   SignalAssessmentBlock, SourceTargets, Timeline,
 } from "./Radar";
@@ -102,16 +102,8 @@ export default function GlobalSignalsPanel() {
             </select>
           </label>
         </div>
-        <p className="mt-2 text-sm text-[#667085]">
-          New evidence creates a review signal only. It never changes findings or a decision by itself.
-          The radar shows where new evidence is appearing; the model assessment on each signal says how
-          urgently a human should review it.
-        </p>
         <div className="mt-4 grid w-full grid-cols-1 gap-6 lg:grid-cols-2">
-          <div>
-            <RadarChart values={radar.categories} sources={radar.sources} />
-            <div className="mt-3"><HeatStrip values={radar.categories} /></div>
-          </div>
+          <RadarChart values={radar.categories} sources={radar.sources} />
           <div className="flex flex-col gap-5">
             <div>
               <h3 className="mb-2 text-sm font-semibold text-[#101D37]">Search angles finding evidence</h3>
