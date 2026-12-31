@@ -280,7 +280,7 @@ def decide(items: list[dict], unread_signals: int) -> tuple[str, list[dict]]:
         return "no_go", risks
     if pending:
         risks.append({"risk": "Unverified findings", "severity": "medium",
-                      "detail": f"{len(pending)} finding(s) are supported by one model only and need verification."})
+                      "detail": f"{len(pending)} finding(s) are supported by a single review and need verification."})
     if unread_signals:
         risks.append({"risk": "New evidence not reviewed", "severity": "medium",
                       "detail": f"{unread_signals} monitoring signal(s) are unread; conclusions may be outdated."})
