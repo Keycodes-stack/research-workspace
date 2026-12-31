@@ -56,3 +56,27 @@ def test_research_report_structure_and_real_counts():
     assert "[1] Smith, J. (2024). A paper. SPE Journal. https://doi.org/10.1000/xyz" in doc
     assert "Appendix: evidence index" in doc and "Evidence 001" in doc
     assert "Recommendation: Go" not in doc.replace("Conditional Go", "").replace("No-Go", "")
+
+
+def test_json_brief_never_prints_raw_json():
+    import json
+
+    from app.research_report import build_research_report
+
+    brief = json.dumps({
+        "objective": "Can composite pipes replace carbon steel?",
+        "workstream": {"name": "Literature & Technology Research",
+                       "department": "Engineering", "output": "Research findings report",
+                       "owner": "ADNOC Demo Lead"},
+        "approach": "", "reporting": "", "dependencies": ""})
+    doc = build_research_report(
+        project={"name": "ADNOC Demo", "code": "P-004",
+                 "meta": {"objective": "Can composite pipes replace carbon steel?"}},
+        draft={"recommendation": "conditional_go", "summary": "Proceed with validation.",
+               "risks": []},
+        items=[],
+        packages=[{"title": "Literature & Technology Research", "code": "WP-1",
+                   "brief": brief, "run_status": "complete", "papers_read": 9}],
+        incomplete=[], sources=[], monitoring={"unread_signals": 0})
+    assert '"workstream"' not in doc and '{"objective"' not in doc
+    assert "Deliverable: Research findings report." in doc
