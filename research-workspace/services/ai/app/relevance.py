@@ -59,7 +59,12 @@ async def rerank_by_similarity(embedder, query_text: str, papers: list) -> tuple
         log.exception("similarity rerank failed; keeping the APIs' relevance order")
         return papers, False
     order = sorted(range(len(usable)), key=lambda i: -sims[i])   # stable: ties keep API order
-    kept = [i for i in order if sims[i] >= SIMILARITY_THRESHOLD]
+    # Curated public-web pages (manufacturer/standards/industry/commercial) are
+    # keyword-gated to the topic before fetching, so they are kept even when a
+    # product page's wording scores under the paper threshold; their relevance
+    # still records the measured similarity for ordering.
+    kept = [i for i in order if sims[i] >= SIMILARITY_THRESHOLD
+            or getattr(usable[i], "provider", None) == "public_web"]
     if not kept and sims[order[0]] >= KEEP_FLOOR:
         # Nothing clearly relevant, but the closest few are near the line: keep them so
         # research still completes. Below the floor they are junk (live 14 Dec: the same
