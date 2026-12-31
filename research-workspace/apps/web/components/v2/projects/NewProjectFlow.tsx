@@ -49,6 +49,12 @@ const STANDARD_WORKSTREAMS: { name: string; output: string }[] = [
   { name: "Decision & Monitoring", output: "Go / no-go recommendation and the signals to keep watching." },
 ];
 /** The two extra packages of the 8-package set, on top of the standard 6. */
+/** The standard 6 as draft rows — pre-selected when the wizard opens, so a new
+    project starts with them; the user can remove rows or add the extended 2. */
+const standardWorkstreamRows = () => STANDARD_WORKSTREAMS.map((s) => ({
+  name: s.name, department: "", team: "", output: s.output, owner: "", reviewer: "",
+  start: "", due: "", dependencies: "",
+}));
 const EXTENDED_WORKSTREAMS: { name: string; output: string }[] = [
   { name: "Standards & Qualification", output: "Applicable standards, qualification tests and what passing them requires." },
   { name: "UAE Supply Chain & Localization", output: "UAE suppliers, local manufacturing options and localization requirements." },
@@ -199,7 +205,7 @@ export default function NewProjectFlow() {
   const { reload } = useProjects();
   const [phase, setPhase] = useState<"prompt" | "chat" | "setup" | "created">("prompt");
   const [prompt, setPrompt] = useState("");
-  const [draft, setDraft] = useState<ProjectDraft>(EMPTY_PROJECT_DRAFT);
+  const [draft, setDraft] = useState<ProjectDraft>(() => ({ ...EMPTY_PROJECT_DRAFT, workstreams: standardWorkstreamRows() }));
   const [section, setSection] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [questions, setQuestions] = useState<ProjectQuestion[]>([]);
@@ -327,7 +333,7 @@ export default function NewProjectFlow() {
     // the intake drafts a concise summary for it, and the overview never shows the pasted brief verbatim. The
     // full brief still reaches the AI through the conversation history. Background is capped at its field limit
     // so a long brief cannot block saving the charter.
-    const initial: ProjectDraft = { ...EMPTY_PROJECT_DRAFT, name: nameFrom(text), background: text.slice(0, FIELD_LIMITS.background) };
+    const initial: ProjectDraft = { ...EMPTY_PROJECT_DRAFT, workstreams: standardWorkstreamRows(), name: nameFrom(text), background: text.slice(0, FIELD_LIMITS.background) };
     const first = { from: "user" as const, text: full };
     setDraft(initial); setMessages([first]); setPhase("chat"); setRound(0); setAsked([]); setIntakeQa([]); setSuggested([]); setQuestions([]);
     await runIntake("start", full, [first], initial, 0);
