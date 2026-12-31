@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 import httpx
 
-from . import crossref, europepmc, openalex, semanticscholar, unpaywall
+from . import crossref, europepmc, openalex, public_web, semanticscholar, unpaywall
 from .http import make_client
 from .models import DiscoveryQuery, DiscoveryResult, Paper
 from .ranking import authority_score, rank, recency_score
@@ -180,6 +180,8 @@ LIST_WEIGHTS = {"relevance": 0.6, "authority": 0.25, "recency": 0.15}
 # unpaywall only resolves open-access PDFs for papers already found. There is no Google
 # Scholar provider: it has no official free API and scraping it is not done here.
 SEARCH_PROVIDERS = ("openalex", "europepmc", "crossref", "semantic_scholar")
+# Curated public pages (manufacturer/standards/industry/commercial); see public_web.py.
+PUBLIC_PROVIDER = "public_web"
 _PROVIDER_ALIASES = {"europe_pmc": "europepmc", "semanticscholar": "semantic_scholar",
                      "semantic-scholar": "semantic_scholar"}
 
@@ -189,11 +191,11 @@ def normalize_providers(providers: list[str] | None) -> set[str]:
     provider, and not unpaywall (the fast search never resolved PDFs before selection
     existed, so the default keeps that behaviour). An empty list selects none."""
     if providers is None:
-        return set(SEARCH_PROVIDERS)
+        return set(SEARCH_PROVIDERS) | {PUBLIC_PROVIDER}
     out = set()
     for name in providers:
         key = _PROVIDER_ALIASES.get(str(name).strip().lower(), str(name).strip().lower())
-        if key in SEARCH_PROVIDERS or key == "unpaywall":
+        if key in SEARCH_PROVIDERS or key in ("unpaywall", PUBLIC_PROVIDER):
             out.add(key)
     return out
 
@@ -272,6 +274,9 @@ async def search_papers(
     if "crossref" in selected:
         named_calls.append(("crossref", asyncio.wait_for(
             crossref.search(client, terms, limit=min(25, limit)), 12.0)))
+    if PUBLIC_PROVIDER in selected:
+        named_calls.append((PUBLIC_PROVIDER, asyncio.wait_for(
+            public_web.fetch_public_sources(question, categories, client=client), 30.0)))
     try:
         timed = await asyncio.gather(*(_timed(c) for _name, c in named_calls))
         results = [r for r, _ in timed]
@@ -281,7 +286,7 @@ async def search_papers(
 
         openalex_hits: list[Paper] = []
         openalex_failed = 0
-        extra: dict[str, list[Paper]] = {"europe_pmc": [], "semantic_scholar": [], "crossref": []}
+        extra: dict[str, list[Paper]] = {"europe_pmc": [], "semantic_scholar": [], "crossref": [], PUBLIC_PROVIDER: []}
         for (name, _c), res in zip(named_calls, results):
             if isinstance(res, BaseException):
                 if name == "openalex":
@@ -291,19 +296,24 @@ async def search_papers(
                     errors.append(f"{name}:search:{'timeout' if isinstance(res, TimeoutError) else res.__class__.__name__}")
             elif name == "openalex":
                 openalex_hits += res
+            elif name == PUBLIC_PROVIDER:
+                extra[name], public_errors = res
+                errors += public_errors
             else:
                 extra[name] = res
         epmc = extra["europe_pmc"]
 
         papers = merge_papers(_with_relevance(openalex_hits), _with_relevance(epmc),
-                              _with_relevance(extra["semantic_scholar"]), _with_relevance(extra["crossref"]))
+                              _with_relevance(extra["semantic_scholar"]), _with_relevance(extra["crossref"]),
+                              extra[PUBLIC_PROVIDER])
         if with_abstracts:
             papers = [p for p in papers if p.abstract]
         now = time.gmtime().tm_year
         from ..categories import classify_source
         for p in papers:
             p.provider = p.provider or p.origin
-            p.category = classify_source(p.title, p.venue, p.source_url, p.abstract, p.provider)
+            if p.provider != PUBLIC_PROVIDER:
+                p.category = classify_source(p.title, p.venue, p.source_url, p.abstract, p.provider)
             p.fulltext = "full_text" if p.pdf_url else "abstract_only"
             p.score_breakdown = {"relevance": p.relevance, "authority": authority_score(p.cited_by_count),
                                  "recency": recency_score(p.year, now)}
@@ -320,6 +330,7 @@ async def search_papers(
         stats = {"query": terms, "found": len(papers), "openalex": len(openalex_hits),
                  "europe_pmc": len(epmc),
                  "semantic_scholar": len(extra["semantic_scholar"]), "crossref": len(extra["crossref"]),
+                 "public_web": len(extra[PUBLIC_PROVIDER]),
                  "with_pdf": sum(bool(p.pdf_url) for p in papers),
                  "seconds": round(time.monotonic() - t0, 1),
                  "openalex_s": max(secs_by_name.get("openalex", [0.0])),
