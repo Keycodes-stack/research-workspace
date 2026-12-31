@@ -74,8 +74,8 @@ def test_references_block_is_valid_rich_text_and_numbered_per_source():
     body = json.dumps({"type": "doc", "content": block})
     validate_rich_document(body)                       # would raise if the editor could not show it
     entries = [_plain(li["content"][0]) for li in block[1]["content"]]
-    assert entries[0].startswith("[1] Alloy study (2024). 10.1/a. confirmed by both models.")
-    assert entries[1].startswith("[2] Steel report. https://x.org/r. single model.")
+    assert entries[0].startswith("[1] Alloy study (2024). 10.1/a. independently corroborated.")
+    assert entries[1].startswith("[2] Steel report. https://x.org/r. single review.")
     assert len(entries) == 2                           # one entry per source, not per claim
 
 
@@ -91,7 +91,7 @@ def test_references_show_the_access_date_when_known():
     items = [{"source_id": "s1", "source_title": "Alloy study", "pub_year": 2024, "doi": "10.1/a",
               "accessed_on": date(2026, 11, 24), "confirmed": True}]
     entries = [_plain(li["content"][0]) for li in references_block(items)[1]["content"]]
-    assert entries[0] == "[1] Alloy study (2024). 10.1/a. Accessed 2026-11-24. confirmed by both models."
+    assert entries[0] == "[1] Alloy study (2024). 10.1/a. Accessed 2026-11-24. independently corroborated."
 
 
 # ---- Findings freshness in SFDT documents (saved from the editor) ----------------------------------------------
@@ -103,7 +103,7 @@ SFDT_ITEMS = [
     {"claim_text": "Alloy study agrees on mass", "source_id": "s1", "source_title": "Alloy study",
      "confirmed": True},
 ]
-SFDT_LINES = ["Stable at 4 C [1]", "Costs rise with pressure [2] (one model only)",
+SFDT_LINES = ["Stable at 4 C [1]", "Costs rise with pressure [2] (single review)",
               "Alloy study agrees on mass [1]"]
 
 
