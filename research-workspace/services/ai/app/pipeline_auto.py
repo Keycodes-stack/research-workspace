@@ -37,6 +37,7 @@ from .insights import (
 )
 from .monitoring import LIMITATIONS_NOTE, decide
 from .queries import wp_angles
+from .research_report import build_research_report
 from .research_settings import load_project_llms
 from .routes_tasks import STAGE_LABELS, insert_work_package, progress_steps
 from .word_export import work_package_template
@@ -256,105 +257,22 @@ def _findings_lines(found: list[dict], gap: str, limit: int = 8) -> str:
 def deterministic_final_document(draft: dict, items: list[dict],
                                  packages: list[dict], incomplete: list[dict],
                                  comparison_rows: list[dict] | None = None,
-                                 monitoring: dict | None = None) -> str:
-    """The final document when no judge model answers: the deliverable-labelled sections,
-    built only from the stored findings and the deterministic decision. Every section with
-    no evidence says so as an evidence gap; a plain Go is never written. Pure, for tests."""
-    label = {"go": "Go", "conditional_go": "Conditional Go",
-             "no_go": "No-Go"}[draft["recommendation"]]
-    by_package: dict[str, list[dict]] = {}
-    for i in items:
-        by_package.setdefault(i.get("wp_title") or "Work package", []).append(i)
-    research = []
-    for wp in packages:
-        if is_decision_wp(wp.get("title")):
-            continue
-        found = by_package.get(wp.get("title"), [])
-        research.append(f"### {wp.get('title')}")
-        research.append(_findings_lines(
-            found, "no findings recorded for this package yet."))
-    manufacturing = _package_findings(
-        items, packages, ("manufacturing", "supply chain", "localization", "localisation"))
-    financial = _package_findings(items, packages, ("commercial", "economic", "financial"))
-    risk_rows = "\n".join(
-        f"| {r['risk']} | {r['severity']} | {str(r['detail']).replace('|', '/')} |"
-        for r in draft["risks"]) or "| No risks recorded | — | — |"
-    gaps = [row for row in boundary_status(items) if row["status"] == "evidence_gap"]
-    gap_lines = "\n".join(f"- {row['label']}: {row['note']}" for row in gaps) or \
-        "- No boundary parameter is completely without findings; weak parameters are " \
-        "named in the boundary table above."
-    incomplete_note = ""
-    if incomplete:
-        names = ", ".join(f"{p_['title']} ({p_['status']})" for p_ in incomplete)
-        incomplete_note = (f"\nWork package(s) that did not finish: {names}. "
-                           "Regenerate this document once they complete.\n")
-    monitoring = monitoring or {}
-    category_counts = monitoring.get("source_categories") or {}
-    progress = category_progress(category_counts)
-    target_lines = "\n".join(
-        f"- {category}: {row['count']} source(s), target {row['min']}–{row['max']} "
-        f"({row['status']})" for category, row in progress.items())
-    return f"""# Final assessment (draft)
-
-Recommendation: {label} (draft, human approval required)
-{incomplete_note}
-## Research report
-
-{chr(10).join(research) if research else "Evidence gap: no work package findings exist yet."}
-
-## Material comparison
-
-{material_comparison_table(items)}
-
-### Operating boundaries
-
-{boundary_table(items)}
-
-## Manufacturing assessment
-
-{_findings_lines(manufacturing, "no manufacturing or UAE supply-chain findings recorded yet; local manufacture must not be assumed.")}
-
-## Financial assessment
-
-{_findings_lines(financial, "no commercial or lifecycle-cost findings recorded yet; commercial viability must not be assumed.")}
-
-## Risk register
-
-| Risk | Severity | Detail |
-|---|---|---|
-{risk_rows}
-
-## Decision report
-
-{label} (draft). {draft["summary"]}
-
-### Panel of models comparison
-
-{panel_comparison_table(comparison_rows or [])}
-
-## Monitoring dashboard
-
-Unread monitoring signal(s): {monitoring.get("unread_signals", 0)}. New evidence is flagged
-for human review; monitoring never changes findings or this recommendation by itself.
-
-Source-category progress against targets:
-
-{target_lines}
-
-## Limitations & evidence gaps
-
-{LIMITATIONS_NOTE}
-
-{limitations_table()}
-
-### Evidence gaps
-
-{gap_lines}
-
-## Evidence index
-
-{_evidence_index(items)}
-"""
+                                 monitoring: dict | None = None,
+                                 project: dict | None = None,
+                                 sources: list[dict] | None = None,
+                                 synthesis: dict | None = None) -> str:
+    """The final document: a proper research report (title page, executive summary,
+    contents, methodology, one chapter per work package with every finding in detail,
+    comparison/manufacturing/financial/risk/decision chapters, panel of models,
+    limitations, numbered references, evidence appendix), built only from stored data.
+    Judge-model synthesis prose is optional; without it deterministic prose is used.
+    Every section with no evidence says so as an evidence gap; a plain Go is never
+    written. Pure, for tests."""
+    return build_research_report(
+        project=project or {}, draft=draft, items=items, packages=packages,
+        incomplete=incomplete, sources=sources,
+        comparison_rows=comparison_rows, monitoring=monitoring,
+        synthesis=synthesis)
 
 
 # ---- loading steps --------------------------------------------------------------------------------------------
@@ -362,9 +280,11 @@ Source-category progress against targets:
 
 async def _work_packages(pool, project_id: UUID) -> list[dict]:
     rows = await pool.fetch(
-        """SELECT t.id AS task_id, w.code, w.title, r.status AS run_status,
+        """SELECT t.id AS task_id, t.brief, w.code, w.title, r.status AS run_status,
                   COALESCE(r.papers_read, 0) AS papers_read, r.error AS run_error,
                   r.statement AS run_statement, r.started_at AS run_started_at,
+                  r.finished_at AS run_finished_at, r.queries AS run_queries,
+                  r.question AS run_question,
                   r.models AS run_models, r.judge AS run_judge,
                   r.model_a AS run_model_a, r.model_b AS run_model_b,
                   r.disagreement AS run_disagreement,
@@ -544,21 +464,26 @@ async def _judge_document(pool, project_id: UUID, user_id: UUID | None, draft: d
                           items: list[dict], packages: list[dict],
                           incomplete: list[dict],
                           comparison_rows: list[dict] | None = None,
-                          monitoring: dict | None = None) -> tuple[str, str]:
-    """The final judge document: Model A reads every package's findings and writes it;
-    Model B is the fallback; if no model answers, the deterministic document is used.
-    The deterministic recommendation is anchored in the header either way, evidence links
-    and the limitations note are appended deterministically, and a model failure never
-    fails the pipeline. Returns (document, model label or 'deterministic')."""
-    fallback = deterministic_final_document(draft, items, packages, incomplete,
-                                            comparison_rows=comparison_rows,
-                                            monitoring=monitoring)
+                          monitoring: dict | None = None,
+                          project: dict | None = None,
+                          sources: list[dict] | None = None) -> tuple[str, str]:
+    """The final research report. The structure, counts, chapters, tables, references
+    and appendix are built deterministically from stored data (research_report), so
+    they are always complete and never invented. Model A (fallback B) only writes the
+    synthesis prose: executive summary, material comparison, manufacturing, financial
+    and decision chapters. If no model answers, deterministic prose is used and the
+    pipeline never fails. Returns (document, model label or 'deterministic')."""
+    def build(synthesis=None):
+        return deterministic_final_document(
+            draft, items, packages, incomplete, comparison_rows=comparison_rows,
+            monitoring=monitoring, project=project, sources=sources,
+            synthesis=synthesis)
     try:
         llms, panel_used = await load_project_llms(pool, project_id)
         await check_budget(pool, project_id)
     except Exception:
         log.exception("judge document: no model available for project %s", project_id)
-        return fallback, "deterministic"
+        return build(), "deterministic"
     labels = panel_model_labels(panel_used)
     label = {"go": "Go", "conditional_go": "Conditional Go",
              "no_go": "No-Go"}[draft["recommendation"]]
@@ -585,58 +510,65 @@ async def _judge_document(pool, project_id: UUID, user_id: UUID | None, draft: d
     if incomplete:
         names = ", ".join(f"{p_['title']} ({p_['status']})" for p_ in incomplete)
         incomplete_note = f"Work package(s) that did not finish: {names}. Say so plainly.\n"
-    system = ("You are the judge model writing the final feasibility document for a research "
-              "project. Use only the findings given; never invent results, figures, or "
-              "sources. Cite findings by their Evidence number. If evidence for a point is "
-              "missing, say it is missing.")
+    question = ""
+    if project:
+        meta = project.get("meta") or {}
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except ValueError:
+                meta = {}
+        question = meta.get("objective") or ""
+    system = ("You are the judge model writing the synthesis chapters of a research "
+              "report. Use only the findings given; never invent results, figures, or "
+              "sources. Cite findings by their Evidence number. If evidence for a point "
+              "is missing, say it is missing. Never write a plain Go.")
     user_text = (
-        f"Reference question: {RESEARCH_QUESTION}\n"
-        f"Deterministic recommendation (do not change it, and never write a plain Go): "
-        f"{label} (draft, feasibility stage).\n{incomplete_note}\n"
+        f"Research question: {question or RESEARCH_QUESTION}\n"
+        f"Deterministic recommendation (do not change it): {label} (draft, feasibility "
+        f"stage, human approval required).\n{incomplete_note}\n"
         "Findings by work package:\n\n" + "\n\n".join(sections)[:14000] + "\n\n"
-        "Write the final document in Markdown with exactly these deliverable-labelled "
-        "sections:\n"
-        "## Research report\n## Material comparison\n## Manufacturing assessment\n"
-        "## Financial assessment\n## Risk register\n## Decision report\n"
-        "## Monitoring dashboard\n"
-        "The material comparison must cover technical performance, corrosion, "
-        "cost/lifecycle, and manufacture within the UAE, only as far as the findings "
-        "support each point; where evidence for a section or a side of the comparison "
-        "is missing, write 'Evidence gap:' and say what is missing — never assume "
-        "composite is better, and never write a plain Go. "
-        "The decision report must state the deterministic recommendation above as a "
-        "draft needing human approval.")
+        "Reply with ONLY a JSON object with these five keys, each a Markdown prose "
+        "chapter (no headings inside):\n"
+        '{"executive_summary": "...", "material_comparison": "...", '
+        '"manufacturing": "...", "financial": "...", "decision": "..."}\n'
+        "executive_summary: what was researched, what the evidence shows, the "
+        "recommendation and its conditions. material_comparison: composite vs carbon "
+        "steel on technical performance, corrosion, cost/lifecycle and manufacture "
+        "within the UAE, only as far as findings support each point; write "
+        "'Evidence gap:' where evidence is missing and never assume composite is "
+        "better. manufacturing: UAE manufacturing feasibility from the findings, gaps "
+        "named. financial: lifecycle/commercial feasibility from the findings, gaps "
+        "named, no invented figures. decision: the recommendation as a draft needing "
+        "human approval, its conditions and what evidence would change it.")
     meter = Meter(llms)
-    body, used = None, "deterministic"
+    synthesis, used = None, "deterministic"
     for slot, llm in zip(("model_a", "model_b"), meter.llms):
         try:
             raw = await asyncio.wait_for(llm.complete(system, user_text), 180)
         except Exception:
             log.exception("judge document: %s failed for project %s", slot, project_id)
             continue
-        text = _unwrap_deliverables((raw or "").strip())
-        if len(text) >= 200:
-            body, used = text, labels[slot]["label"]
-            break
+        text = (raw or "").strip()
+        if text.startswith("```"):
+            text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            continue
+        if isinstance(parsed, dict):
+            cleaned = {k: str(v).strip() for k, v in parsed.items()
+                       if k in ("executive_summary", "material_comparison",
+                                "manufacturing", "financial", "decision")
+                       and isinstance(v, str) and len(v.strip()) >= 80}
+            if cleaned.get("executive_summary"):
+                synthesis, used = cleaned, labels[slot]["label"]
+                break
     try:
         await meter.record(pool, project_id, user_id or project_id, "pipeline_judge")
     except Exception:
         log.exception("could not record judge usage for project %s", project_id)
-    if body is None:
-        return fallback, "deterministic"
-    # Deterministic appendices the model must not rewrite: the panel comparison, the
-    # operating-boundary status, the limitations register and the evidence index.
-    document = (f"# Final assessment (draft)\n\n"
-                f"Recommendation: {label} (draft, human approval required)\n\n"
-                f"{body}\n\n"
-                f"### Panel of models comparison\n\n"
-                f"{panel_comparison_table(comparison_rows or [])}\n\n"
-                f"### Operating boundaries\n\n{boundary_table(items)}\n\n"
-                f"## Limitations & evidence gaps\n\n{LIMITATIONS_NOTE}\n\n"
-                f"{limitations_table()}\n\n"
-                f"## Evidence index\n\n{_evidence_index(items)}\n")
-    return document, used
-
+    return build(synthesis), used
 
 async def generate_decision_draft(pool, project_id: UUID, incomplete: list[dict],
                                   packages: list[dict] | None = None,
@@ -645,7 +577,8 @@ async def generate_decision_draft(pool, project_id: UUID, incomplete: list[dict]
     with the final judge document on it."""
     items = [dict(r) for r in await pool.fetch(
         """SELECT i.id, i.seq, i.status, i.confirmed, i.claim_text, i.quote, i.technology,
-                  i.operating_conditions, i.limitations, i.found_by, i.source_title, i.doi,
+                  i.operating_conditions, i.limitations, i.relevance_note, i.impact,
+                  i.confidence, i.found_by, i.source_title, i.doi,
                   i.source_url, w.title AS wp_title
            FROM evidence_items i JOIN tasks t ON t.id = i.task_id
            LEFT JOIN work_packages w ON w.id = t.work_package_id
@@ -671,9 +604,16 @@ async def generate_decision_draft(pool, project_id: UUID, incomplete: list[dict]
         project_id)
     monitoring = {"unread_signals": unread or 0,
                   "source_categories": {r["category"]: r["n"] for r in category_rows}}
+    project_row = await pool.fetchrow(
+        "SELECT id, name, code, meta FROM projects WHERE id = $1", project_id)
+    sources = [dict(r) for r in await pool.fetch(
+        """SELECT title, authors, venue, year, doi, source_url, origin, category,
+                  provider FROM sources WHERE project_id = $1
+           ORDER BY category, year DESC NULLS LAST, title""", project_id)]
     document, document_model = await _judge_document(
         pool, project_id, user_id, draft, items, packages, incomplete,
-        comparison_rows=comparison_rows, monitoring=monitoring)
+        comparison_rows=comparison_rows, monitoring=monitoring,
+        project=dict(project_row) if project_row else None, sources=sources)
     return await pool.fetchval(
         """INSERT INTO decision_reports
                (project_id, recommendation, summary, risks, evidence_ids,
