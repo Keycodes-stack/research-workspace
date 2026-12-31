@@ -188,8 +188,9 @@ async def check_project(pool, embedder, project_id: UUID, llms=None) -> dict:
     for paper in papers:
         if (paper.doi and paper.doi in known_dois) or normalize_title(paper.title) in known_titles:
             continue
-        category = classify_source(paper.title, paper.venue, paper.source_url, paper.abstract,
-                                   getattr(paper, "provider", None))
+        category = (paper.category if getattr(paper, "provider", None) == "public_web"
+                    else classify_source(paper.title, paper.venue, paper.source_url,
+                                         paper.abstract, getattr(paper, "provider", None)))
         dedupe = hashlib.sha256((paper.doi or normalize_title(paper.title)).encode()).hexdigest()
         affected = affected_findings(paper.title, paper.abstract, items)
         detail = ("New evidence found by monitoring. "
