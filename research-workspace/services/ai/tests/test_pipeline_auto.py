@@ -273,7 +273,7 @@ def test_deterministic_final_document_sections_and_evidence():
                     "Appendix: evidence index"):
         assert section in doc
     assert "Evidence 001" in doc and "https://doi.org/10.1000/xyz" in doc
-    assert str(items[0]["id"]) in doc
+    assert str(items[0]["id"]) not in doc  # no system ids in a research report
     assert "Commercial & Economic Analysis (failed)" in doc
     assert "No-Go (draft" in doc or "Conditional Go (draft" in doc
     assert "Recommendation: Go" not in doc.replace("Conditional Go", "").replace("No-Go", "")
