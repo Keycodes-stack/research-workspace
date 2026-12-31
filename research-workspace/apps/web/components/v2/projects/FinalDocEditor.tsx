@@ -17,6 +17,7 @@ import CommentsPanel from "@/components/v2/workspace/CommentsPanel";
 import { INITIAL_SFDT } from "@/lib/v2/workspaceSfdt";
 import { CURRENT_USER, type Comment } from "@/lib/v2/workspaceDoc";
 import { markdownToSfdt } from "@/lib/v2/tiptapToSfdt";
+import { useFitPageWidth } from "@/lib/v2/useFitPageWidth";
 import { api, ApiError } from "@/lib/api";
 import type { DecisionReport } from "@/lib/types";
 
@@ -150,18 +151,9 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
 
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
-  const fitWidth = () => {
-    try { de()?.fitPage("FitPageWidth"); } catch { /* editor not ready */ }
-  };
-
-  /* Refit now and again after layout settles — thread/comments toggling
-   * animates the grid, and a single immediate fit can measure the old width
-   * and leave text cut on the right. */
-  const fitSoon = () => {
-    fitWidth();
-    requestAnimationFrame(() => fitWidth());
-    setTimeout(() => fitWidth(), 350);
-  };
+  /* Fit page width in every state, including while a large document is
+   * still laying out after open (see useFitPageWidth). */
+  const { fitSoon } = useFitPageWidth(de, hostRef, () => ready.current);
 
   /* Evidence tags and source URLs are plain text in the stored document, so
    * links are applied in the editor after open (same approach as finding
@@ -226,23 +218,6 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
       scheduleSave();
     }
   };
-
-  /* Keep the whole page inside the container: refit when it resizes
-   * (thread open/close, window resize) so text is never cut on the right. */
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host || typeof ResizeObserver === "undefined") return;
-    let first = true;
-    const ro = new ResizeObserver(() => {
-      if (first) { first = false; return; }
-      if (ready.current) fitSoon();
-    });
-    ro.observe(host);
-    const onResize = () => { if (ready.current) fitSoon(); };
-    window.addEventListener("resize", onResize);
-    return () => { ro.disconnect(); window.removeEventListener("resize", onResize); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   /* Comments/properties panels shrink the editor; refit after they toggle. */
   useEffect(() => {
@@ -345,6 +320,7 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
             key={rebuild}
             ref={ref}
             height="100%"
+            width="100%"
             documentEditorSettings={{ optimizeSfdt: false }}
             toolbarMode="Ribbon"
             ribbonLayout="Classic"
@@ -354,6 +330,7 @@ export default function FinalDocEditor({ projectId, report, documentText, onSave
             enableComment
             currentUser={CURRENT_USER.name}
             created={onCreated}
+            documentChange={() => { if (ready.current) fitSoon(); }}
             contentChange={onChange}
             selectionChange={onSelection}
           />
