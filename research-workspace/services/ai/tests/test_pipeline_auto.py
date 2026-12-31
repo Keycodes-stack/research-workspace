@@ -299,7 +299,7 @@ def test_provider_and_category_selection_settings():
     )
     from app.retrieval.pipeline import normalize_providers
     d = defaults()
-    assert d["providers"] == ["openalex", "europepmc", "crossref", "semantic_scholar"]
+    assert d["providers"] == ["openalex", "europepmc", "crossref", "semantic_scholar", "public_web"]
     assert d["categories"] == ["academic", "standards", "industry", "manufacturer",
                                "commercial"]
     # old stored settings gain the defaults
@@ -319,7 +319,7 @@ def test_provider_and_category_selection_settings():
     assert scholarly_search_enabled({**base, "providers": ["crossref"]}) is True
     assert scholarly_search_enabled(base) is True  # pre-selection stored settings
     assert normalize_providers(None) == {"openalex", "europepmc", "crossref",
-                                         "semantic_scholar"}
+                                         "semantic_scholar", "public_web"}
     assert normalize_providers(["europe_pmc", "unpaywall", "google_scholar"]) == \
         {"europepmc", "unpaywall"}
     assert normalize_providers([]) == set()
