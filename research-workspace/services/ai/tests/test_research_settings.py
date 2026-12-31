@@ -31,7 +31,7 @@ def test_settings_defaults_are_the_store_active_repos():
     # knowledge.ts: r1-r5 active, r6-r8 inactive.
     assert defaults() == {"evidence_scope": "both", "repo_ids": ["r1", "r2", "r3", "r4", "r5"],
                           "panel": "oss-gemini", "reasoning": "balanced",
-                          "providers": ["openalex", "europepmc", "crossref", "semantic_scholar"],
+                          "providers": ["openalex", "europepmc", "crossref", "semantic_scholar", "public_web"],
                           "categories": ["academic", "standards", "industry", "manufacturer",
                                          "commercial"]}
     assert ResearchSettings().model_dump() == defaults()
