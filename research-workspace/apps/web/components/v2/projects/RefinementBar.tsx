@@ -59,7 +59,7 @@ export default function RefinementBar({ projectId, onApplied }: { projectId: str
   };
 
   return (
-    <div aria-label="Refinement bar" className="sticky bottom-0 z-10 -mx-4 border-t border-[#EDEDF0] bg-white/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
+    <div aria-label="Refinement bar" className="rounded-[20px] border border-[#EDEDF0] bg-white p-4">
       {proposal && (
         <div className="mb-2 rounded-xl border border-[#EDEDF0] bg-[#FAFAFA] p-3">
           <p className="text-sm text-[#101D37]">{proposal.reply}</p>
@@ -87,7 +87,7 @@ export default function RefinementBar({ projectId, onApplied }: { projectId: str
           value={text}
           onChange={(e) => setText(e.target.value)}
           maxLength={1000}
-          placeholder='For example: "Make Sara Chen the lead" or "Set the Pilot study due date to 2026-12-31"'
+          placeholder="Describe a change…"
           className="h-10 min-w-0 flex-1 rounded-[10px] border border-[#EDEDF0] bg-white px-3 text-sm text-[#101D37] outline-none focus:border-blue"
         />
         <button type="submit" disabled={busy || !text.trim()}
