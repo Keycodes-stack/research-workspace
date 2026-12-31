@@ -18,9 +18,11 @@ Shape:
         wired on this server) and are rejected here.
     reasoning: "balanced" | "deep" | "fast" (default "balanced") — stored and
         validated; no code consumes it yet, so it changes nothing at run time.
-    providers: string[] (default the four search providers) — which academic
+    providers: string[] (default the four search providers + public_web) — which
         providers the search pipeline may use: "openalex", "europepmc",
-        "crossref", "semantic_scholar" search for papers; "unpaywall" only
+        "crossref", "semantic_scholar" search for papers; "public_web" fetches
+        curated public manufacturer/standards/industry/commercial pages
+        (public_web.py); "unpaywall" only
         resolves open-access PDFs for papers already found, so it never
         enables a search by itself. There is no Google Scholar provider:
         it has no official free API and scraping it is not done here.
@@ -53,8 +55,8 @@ REASONING_MODES = ("balanced", "deep", "fast")
 # Academic providers the search pipeline can use. The first four search; unpaywall
 # only resolves open-access PDFs. No Google Scholar: no official free API, no scraping.
 SEARCH_PROVIDER_IDS = ("openalex", "europepmc", "crossref", "semantic_scholar")
-PROVIDER_IDS = (*SEARCH_PROVIDER_IDS, "unpaywall")
-DEFAULT_PROVIDER_IDS = list(SEARCH_PROVIDER_IDS)
+PROVIDER_IDS = (*SEARCH_PROVIDER_IDS, "unpaywall", "public_web")
+DEFAULT_PROVIDER_IDS = [*SEARCH_PROVIDER_IDS, "public_web"]
 CATEGORY_IDS = ("academic", "standards", "industry", "manufacturer", "commercial")
 DEFAULT_CATEGORY_IDS = list(CATEGORY_IDS)
 
