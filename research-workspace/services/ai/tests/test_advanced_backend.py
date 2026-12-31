@@ -137,17 +137,19 @@ def test_final_document_deliverables_gaps_and_panel_table():
     doc = deterministic_final_document(
         draft, items, packages, [], comparison_rows=rows,
         monitoring={"unread_signals": 2, "source_categories": {"academic": 40}})
-    for section in ("## Research report", "## Material comparison",
-                    "## Manufacturing assessment", "## Financial assessment",
-                    "## Risk register", "## Decision report", "## Monitoring dashboard",
-                    "## Limitations & evidence gaps", "## Evidence index",
-                    "### Panel of models comparison", "### Operating boundaries"):
+    for section in ("## Research report", "## Contents", "Executive summary",
+                    "Research methodology", "Material comparison",
+                    "Manufacturing assessment", "Financial assessment",
+                    "Risk register", "Decision report", "Monitoring",
+                    "Limitations & evidence gaps", "References",
+                    "Appendix: evidence index",
+                    "Panel of models comparison", "### Operating boundaries"):
         assert section in doc, section
     assert "supported_by_both" in doc and "Verify sources" in doc
     assert "Evidence gap" in doc                       # manufacturing/financial have no findings
     assert "Paywalled papers" in doc and "Manufacturer bias" in doc
-    assert "academic: 40 source(s), target 30–50 (within)" in doc
-    assert "standards: 0 source(s), target 8–15 (below)" in doc
+    assert "| Academic | 40 | 30–50 | within |" in doc
+    assert "| Standards | 0 | 8–15 | below |" in doc
     assert "Recommendation: Go" not in doc.replace("Conditional Go", "").replace("No-Go", "")
     # parsed back into the frontend's labelled fields
     parsed = parse_final_document(doc)
