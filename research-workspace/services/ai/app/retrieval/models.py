@@ -3,7 +3,7 @@ from typing import Literal
 
 FullText = Literal["full_text", "abstract_only"]
 # Matches the source_origin enum in db/migrations/001_init.sql
-Origin = Literal["openalex", "unpaywall", "europe_pmc", "semantic_scholar", "crossref"]
+Origin = Literal["openalex", "unpaywall", "europe_pmc", "semantic_scholar", "crossref", "public_web"]
 
 
 def normalize_doi(doi: str | None) -> str | None:
