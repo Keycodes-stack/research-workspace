@@ -22,9 +22,20 @@ export function useFitPageWidth(
   isReady: () => boolean,
 ) {
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  /* Callers pass inline closures, so their identities change on every parent
+   * render (for example when the chat thread toggles). Keep the latest
+   * closures in refs and expose stable callbacks below; otherwise the
+   * ResizeObserver effect is torn down and recreated after the layout has
+   * already changed, and its first callback treats the new width as the
+   * baseline instead of a resize. */
+  const getEditorRef = useRef(getEditor);
+  const isReadyRef = useRef(isReady);
+  getEditorRef.current = getEditor;
+  isReadyRef.current = isReady;
+  const lastWidthRef = useRef<number | null>(null);
 
   const fitWidth = useCallback(() => {
-    const e = getEditor();
+    const e = getEditorRef.current();
     const host = hostRef.current;
     if (!e || !host) return;
     try {
@@ -48,7 +59,7 @@ export function useFitPageWidth(
         if (Math.abs((e.zoomFactor || 1) - zoom) > 0.005) e.zoomFactor = zoom;
       }
     } catch { /* editor not ready */ }
-  }, [getEditor, hostRef]);
+  }, [hostRef]);
 
   /* Fit now, after the next frame, and repeatedly while a large document is
    * still laying out — stop once the page count is stable and the zoom has
@@ -64,7 +75,7 @@ export function useFitPageWidth(
     for (const delay of delays) {
       timers.current.push(setTimeout(() => {
         fitWidth();
-        const pages = getEditor()?.pageCount ?? 0;
+        const pages = getEditorRef.current()?.pageCount ?? 0;
         stable = pages > 0 && pages === lastPages ? stable + 1 : 0;
         lastPages = pages;
         if (stable >= 2) {
@@ -74,7 +85,7 @@ export function useFitPageWidth(
         }
       }, delay));
     }
-  }, [fitWidth, getEditor]);
+  }, [fitWidth]);
 
   useEffect(() => () => { for (const t of timers.current) clearTimeout(t); }, []);
 
@@ -82,15 +93,15 @@ export function useFitPageWidth(
   useEffect(() => {
     const host = hostRef.current;
     if (!host || typeof ResizeObserver === "undefined") return;
-    let lastWidth = host.clientWidth;
+    if (lastWidthRef.current === null) lastWidthRef.current = host.clientWidth;
     const ro = new ResizeObserver(() => {
       const width = host.clientWidth;
-      if (Math.abs(width - lastWidth) < 2) return;
-      lastWidth = width;
-      if (isReady()) fitSoon();
+      if (lastWidthRef.current !== null && Math.abs(width - lastWidthRef.current) < 2) return;
+      lastWidthRef.current = width;
+      if (isReadyRef.current()) fitSoon();
     });
     ro.observe(host);
-    const onResize = () => { if (isReady()) fitSoon(); };
+    const onResize = () => { if (isReadyRef.current()) fitSoon(); };
     window.addEventListener("resize", onResize);
     return () => { ro.disconnect(); window.removeEventListener("resize", onResize); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
