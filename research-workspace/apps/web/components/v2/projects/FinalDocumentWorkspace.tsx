@@ -20,7 +20,7 @@ function documentText(report: DecisionReport, fd: FinalDocumentData | string | n
     return report.final_document;
   if (typeof fd === "string" && fd.trim()) return fd;
   const doc = fd && typeof fd === "object" ? fd : null;
-  const parts: string[] = ["# Final judge document", ""];
+  const parts: string[] = ["# Final research report", ""];
   const add = (title: string, body?: string | null) => {
     if (body && body.trim()) parts.push(`## ${title}`, "", body.trim(), "");
   };
@@ -225,7 +225,7 @@ export default function FinalDocumentWorkspace({ id }: { id: string }) {
             </li>)}
           </ul>}
         </div>)}
-        {asking && <p className="text-sm text-[#667085]">Model A is checking the document…</p>}
+        {asking && <p className="text-sm text-[#667085]">Checking the document…</p>}
         <div ref={threadEnd} />
       </div>
 
