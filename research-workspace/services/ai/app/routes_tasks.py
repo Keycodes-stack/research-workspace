@@ -1124,7 +1124,7 @@ async def list_tasks(project=Depends(project_for_user), pool=Depends(get_pool)):
                               FROM work_package_dependencies k JOIN tasks d ON d.work_package_id = k.depends_on_id
                              WHERE k.work_package_id = w.id), '[]'::json) AS depends_on
            FROM tasks t LEFT JOIN work_packages w ON w.id = t.work_package_id
-           WHERE t.project_id=$1 AND t.kind='research' ORDER BY t.created_at DESC, w.code""", project["id"])
+           WHERE t.project_id=$1 AND t.kind='research' ORDER BY COALESCE(CAST(substring(w.code FROM 'WP-([0-9]+)$') AS INT), 999999), t.created_at""", project["id"])
     tasks = []
     for r in rows:
         d = dict(r)
@@ -1380,7 +1380,8 @@ STAGE_LABELS = {
     7: "Evidence storage",
 }
 _PROVIDER_LABELS = {"openalex": "OpenAlex", "europepmc": "Europe PMC", "crossref": "Crossref",
-                    "semantic_scholar": "Semantic Scholar", "unpaywall": "Unpaywall"}
+                    "semantic_scholar": "Semantic Scholar", "unpaywall": "Unpaywall",
+                    "public_web": "Public manufacturer/standards/industry/commercial pages"}
 
 
 def stage_message(stage: int, detail: str = "") -> str:
@@ -1463,9 +1464,33 @@ def top_by_api_relevance(papers: list, known_dois: set, known_titles: set, n: in
     if not preferred or not usable:
         return usable[:n]
     best = max(p.relevance for p in usable)
-    reserved = [p for p in usable
-                if getattr(p, "category", None) in preferred
-                and p.relevance >= best - CATEGORY_RESERVE_WINDOW][:CATEGORY_RESERVE_MAX]
+    # Academic papers never need a reserved place (they fill the list anyway);
+    # reserving for them crowded out the standards/manufacturer/commercial
+    # papers the reserve exists for.
+    eligible = [p for p in usable
+                if getattr(p, "category", None) in preferred - {"academic"}
+                and (p.relevance >= best - CATEGORY_RESERVE_WINDOW
+                     # Curated public pages are keyword-gated to the topic; a
+                     # standards scope page's wording scores low against the
+                     # objective, so the window alone kept standards/commercial
+                     # at zero even when the pages were fetched.
+                     or getattr(p, "provider", None) == "public_web")]
+    # One reserved place per preferred category first (in the work package's
+    # angle order), then fill: relevance order alone let manufacturer pages
+    # take every reserved place and commercial stayed at zero.
+    reserved: list = []
+    for category in preferred_categories or []:
+        if category == "academic":
+            continue
+        first = next((p for p in eligible
+                      if getattr(p, "category", None) == category and p not in reserved), None)
+        if first is not None and len(reserved) < CATEGORY_RESERVE_MAX:
+            reserved.append(first)
+    for p in eligible:
+        if len(reserved) >= CATEGORY_RESERVE_MAX:
+            break
+        if p not in reserved:
+            reserved.append(p)
     out = list(reserved)
     for p in usable:
         if len(out) >= n:
@@ -1487,7 +1512,7 @@ async def search_and_store(pool, s3, embedder, tokenizer, cfg, project_id, threa
         queries = await generate_queries(search_text, llm=llm)
         progress(thread_id, stage_message(2, " | ".join(queries)))
     provider_names = ", ".join(_PROVIDER_LABELS[name] for name in
-                               ("openalex", "europepmc", "crossref", "semantic_scholar", "unpaywall")
+                               ("openalex", "europepmc", "crossref", "semantic_scholar", "unpaywall", "public_web")
                                if name in normalize_providers(providers))
     progress(thread_id, stage_message(
         3, f"{provider_names or 'no provider selected'} — {len(queries)} targeted "
