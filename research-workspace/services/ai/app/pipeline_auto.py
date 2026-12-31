@@ -178,7 +178,7 @@ def build_decision_draft(items: list[dict], unread_signals: int,
     confirmed = sum(1 for i in items if i.get("confirmed"))
     label = {"go": "Go", "conditional_go": "Conditional Go", "no_go": "No-Go"}[recommendation]
     summary = (f"{label} (draft, feasibility stage): {len(items)} finding(s), {verified} verified, "
-               f"{confirmed} confirmed by both models, {unread_signals} unread monitoring signal(s). ")
+               f"{confirmed} independently corroborated, {unread_signals} unread monitoring signal(s). ")
     if incomplete:
         names = ", ".join(f"{p['title']} ({p['status']})" for p in incomplete)
         summary += f"Work package(s) that did not finish: {names}. "
@@ -501,7 +501,7 @@ async def _judge_document(pool, project_id: UUID, user_id: UUID | None, draft: d
             seq = i.get("seq")
             tag = f"Evidence {seq:03d}" if isinstance(seq, int) else "Evidence"
             lines.append(f"- [{tag}] ({i.get('status')}"
-                         f"{', confirmed by both models' if i.get('confirmed') else ''}) "
+                         f"{', independently corroborated' if i.get('confirmed') else ''}) "
                          f"{' '.join(str(i.get('claim_text') or '').split())[:300]}")
         if not found:
             lines.append("- No findings recorded.")
